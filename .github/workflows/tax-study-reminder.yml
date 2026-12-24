@@ -28,7 +28,7 @@ jobs:
     steps:
       - name: Send tax study reminder
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TAX_TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TAX_STUDY_SCHEDULE: ${{ secrets.TAX_STUDY_SCHEDULE }}
           EVENT_NAME: ${{ github.event_name }}
