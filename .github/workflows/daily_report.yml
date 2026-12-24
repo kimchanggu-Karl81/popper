@@ -1,8 +1,9 @@
+
 name: Daily Market & Treasury Report
 
 on:
   schedule:
-    - cron: '0 22 * * *' # 한국 시간 오전 7시
+    - cron: '37 22 * * *' # 한국시간 오전 7시 37분
   workflow_dispatch:
 
 jobs:
@@ -20,8 +21,16 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          # 모든 봇 실행에 필요한 라이브러리 통합 설치
           pip install yfinance requests pandas openpyxl matplotlib
+
+      - name: Wait until 07:59 KST
+        if: github.event_name == 'schedule'
+        run: |
+          target=$(TZ=Asia/Seoul date -d 'today 07:59' +%s)
+          now=$(date +%s)
+          if [ "$target" -gt "$now" ]; then
+            sleep $((target - now))
+          fi
 
       - name: Run all scripts
         env:
