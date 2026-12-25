@@ -159,7 +159,7 @@ def run(args, today=None, root=ROOT, api=None):
     today = today or dt.datetime.now(KST).date()
     if args.test:
         # A test previews an actual CSV day, never modifies completion state or polls Telegram.
-        day = dt.date.fromisoformat(args.test_date) if args.test_date else (
+        day = dt.date.fromisoformat(args.test_date.strip()) if args.test_date and args.test_date.strip() else (
             today if today in schedule else first)
         if day not in schedule:
             raise ValueError("test date is outside schedule.csv")
