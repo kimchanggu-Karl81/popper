@@ -62,7 +62,7 @@ class TaxStudyTests(unittest.TestCase):
             with patch.dict(os.environ, {"EXAM_DATE": "", "TELEGRAM_CHAT_ID": "mock"}):
                 study.run(args, dt.date(2026, 12, 25), root, mock_api)
             self.assertEqual([c[0] for c in calls], ["sendMessage"])
-            self.assertIn("2027-02-01", calls[0][1]["text"])
+            self.assertIn("2027년 2월 1일", calls[0][1]["text"])
             self.assertIn("테스트", calls[0][1]["text"])
             self.assertNotIn("reply_markup", calls[0][1])
             self.assertEqual(original, state.read_bytes())
