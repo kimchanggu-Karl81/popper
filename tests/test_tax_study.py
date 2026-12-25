@@ -76,6 +76,90 @@ class TaxStudyTests(unittest.TestCase):
             self.assertTrue(row["tasks"][1].startswith(f"김재호 기출BEST ({row['minutes'][1]}분)"))
             self.assertNotIn("재무회계연습",row["detail"])
 
+    def test_wrong_notes_deduplicate_and_preserve_daily_record(self):
+        day=D("2027-01-19")
+        study.record_text("기록 오늘 160분 1완료 2완료 3완료 10/10 정답7",self.schedule,self.state,day)
+        before=self.state["records"].copy()
+        cmd="오답 오늘 | 김재호 기출BEST | CH 02 | 3,7,9,9 | 계산 실수"
+        self.assertIn("3문제",study.record_text(cmd,self.schedule,self.state,day))
+        study.record_text(cmd,self.schedule,self.state,day)
+        self.assertEqual(before,self.state["records"])
+        self.assertEqual(len(self.state["wrong_notes"]),3)
+        self.assertTrue(all(study.note_summary(n,day)[0]==1 for n in self.state["wrong_notes"].values()))
+        later=D("2027-01-26")
+        study.record_text("오답 오늘 | 김재호 기출BEST | CH 2 | 7 | 계산 실수",self.schedule,self.state,later)
+        self.assertIn("7번 | 오답 2일",study.record_text("취약문제 재무회계",self.schedule,self.state,later))
+        self.assertEqual(len(self.state["wrong_notes"]),3)
+
+    def test_wrong_retries_consecutive_dates_and_reopen(self):
+        a,b,c,d,e=map(D,["2027-01-19","2027-01-26","2027-02-02","2027-02-09","2027-02-16"])
+        tail=" | 김재호 기출BEST | CH 02 | 7"
+        study.record_text("오답 오늘"+tail,self.schedule,self.state,a)
+        for _ in range(2):
+            study.record_text("오답재풀이 오늘"+tail+" | 정답",self.schedule,self.state,b)
+        note=next(iter(self.state["wrong_notes"].values()))
+        self.assertEqual(study.note_summary(note,b)[:2],(1,1))
+        study.record_text("오답극복 오늘"+tail,self.schedule,self.state,c)
+        self.assertEqual(study.note_summary(note,c)[:2],(1,2))
+        self.assertFalse(study.notes_sorted(self.state,c,active_only=True))
+        study.record_text("오답재풀이 오늘"+tail+" | 오답",self.schedule,self.state,d)
+        self.assertEqual(study.note_summary(note,d)[:2],(2,0))
+        study.record_text("오답재풀이 오늘"+tail+" | 정답",self.schedule,self.state,d)
+        self.assertEqual(study.note_summary(note,d)[:2],(2,1))
+        study.record_text("오답재풀이 오늘"+tail+" | 정답",self.schedule,self.state,e)
+        self.assertEqual(study.note_summary(note,e)[:2],(2,2))
+        self.assertEqual(study.note_summary(note,b)[:2],(1,1))
+
+    def test_wrong_validation_atomicity_cancel_tax_scope_and_time(self):
+        day=D("2027-01-18")
+        a="오답 오늘 | 객관식세법1 | 부가가치세법 CH 02 | 7"
+        for command in ("오답 오늘 | 객관식세법1 | CH 02 | 7",
+                        "오답 오늘 | 김재호 기출BEST | CH 02 | 7",
+                        "오답 오늘 | 객관식세법1 | 부가가치세법 CH 02 | 7,abc",
+                        "오답재풀이 오늘 | 객관식세법1 | 부가가치세법 CH 02 | 7 | 정답"):
+            self.assertIn("⚠️",study.record_text(command,self.schedule,self.state,day))
+        self.assertFalse(self.state.get("wrong_notes"))
+        self.assertIn("✅",study.record_text(a,self.schedule,self.state,day))
+        self.assertIn("⚠️",study.record_text("오답재풀이 오늘 | 객관식세법1 | 부가가치세법 CH 02 | 7,8 | 정답",self.schedule,self.state,day))
+        self.assertEqual(study.note_summary(next(iter(self.state["wrong_notes"].values())),day)[:2],(1,0))
+        self.assertIn("✅",study.record_text(a.replace("오답 오늘","오답취소 오늘"),self.schedule,self.state,day))
+        self.assertFalse(self.state["wrong_notes"])
+        self.assertIn("⚠️",study.record_text(a.replace("오늘","2027-01-20"),self.schedule,self.state,day))
+        self.assertIn("✅",study.record_text(a,self.schedule,self.state,day+dt.timedelta(days=1),sent_day=day))
+
+    def test_wrong_review_same_subject_limits_and_protected_review(self):
+        first=D("2027-01-19")
+        for ch in range(1,5):
+            cmd=f"오답 오늘 | 김재호 기출BEST | CH {ch:02d} | "+",".join(map(str,range(1,31)))
+            self.assertIn("✅",study.record_text(cmd,self.schedule,self.state,first))
+        self.assertEqual(len(self.state["wrong_notes"]),120)
+        self.assertIn("12/12p",study.record_text("오답현황 재무회계 12",self.schedule,self.state,first))
+        self.assertIn("⚠️",study.record_text("오답현황 재무회계 13",self.schedule,self.state,first))
+        later=D("2027-01-26")
+        msg=study.make_message(self.schedule,self.state,later,EXAM)
+        self.assertIn("오늘의 누적 오답 복습",msg)
+        self.assertIn("추가 학습시간 없음",msg)
+        self.assertNotIn("김재호 기출BEST CH",study.make_message(self.schedule,self.state,D("2027-01-21"),EXAM))
+        self.state["days"][str(first)]="missed"
+        later_msg=study.make_message(self.schedule,self.state,later,EXAM)
+        self.assertNotIn("남은 보충 30분",later_msg)
+        self.assertIn("최종 복습 전용",study.make_message(self.schedule,self.state,D("2027-04-13"),EXAM))
+        for d in self.schedule:
+            self.assertLessEqual(len(study.make_message(self.schedule,self.state,d,EXAM).encode("utf-16-le"))//2,4096)
+
+    def test_wrong_notebook_existing_state_roundtrip(self):
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/"progress.json"
+            old={"offset":4,"days":{"2027-01-18":"done"},"other":"keep"}
+            p.write_text(json.dumps(old),encoding="utf-8")
+            st=study.load_state(p)
+            self.assertEqual(st["wrong_notes"],{})
+            study.record_text("오답 오늘 | 김재호 기출BEST | CH 02 | 3",self.schedule,st,D("2027-01-19"))
+            study.save_state(p,st)
+            self.assertEqual(st,study.load_state(p))
+            self.assertEqual(st["days"],old["days"])
+            self.assertEqual(st["other"],old["other"])
+
     def test_bom_and_multiline(self):
         with tempfile.TemporaryDirectory() as temp:
             p=Path(temp)/"schedule.csv"
