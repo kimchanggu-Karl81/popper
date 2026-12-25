@@ -1,4 +1,4 @@
-"""Tax study v9: CSV plan, detailed progress and bounded catch-up. Stdlib only."""
+"""Tax study v11: CSV plan, detailed progress and bounded catch-up. Stdlib only."""
 import argparse
 import csv
 import datetime as dt
@@ -385,6 +385,14 @@ def collect(api, chat, state, path, schedule, today):
             return
 
 
+def integrated_cost(row):
+    """Recognize the integrated chapter display without altering the record schema."""
+    return (row["subject"] == "원가관리회계"
+            and row["tasks"][0].startswith("공영묵 원가관리(객관식) 통합학습 (")
+            and row["tasks"][1].startswith("통합학습 문제 기록 (")
+            and " ｜ " in row["tasks"][1])
+
+
 def make_message(schedule, state, day, exam, test=False, allocation=None):
     row = schedule[day]
     allocation = allocation_for(schedule, state, day) if allocation is None else allocation
@@ -401,8 +409,19 @@ def make_message(schedule, state, day, exam, test=False, allocation=None):
               sep, f"📚 오늘의 집중 과목 : {row['subject']}",
               f"⏰ 목표 {row['hours']}시간 ｜ 19:00 알림", sep, ""]
     labels = ("📘 STEP 1. 핵심이론", "🧮 STEP 2. 객관식·계산", "📝 STEP 3. 오답정리")
-    for label, task in zip(labels, row["tasks"]):
-        lines += [label, task, ""]
+    if integrated_cost(row):
+        # The first two weights remain internal for existing progress/feedback.
+        # Study theory and problems together by chapter; do not split the displayed time.
+        chapter = row["tasks"][0].split(": ", 1)[1]
+        instruction = row["tasks"][1].split(" ｜ ", 1)[1]
+        lines += [f"📘 챕터 통합학습 | {sum(row['minutes'][:2])}분",
+                  "공영묵 원가관리(객관식)", chapter, instruction, "",
+                  f"📝 오답정리 | {row['minutes'][2]}분",
+                  row["tasks"][2].split(": ", 1)[1],
+                  "기록은 기존 방식대로 이론·계산·오답의 완료 여부만 입력하세요.", ""]
+    else:
+        for label, task in zip(labels, row["tasks"]):
+            lines += [label, task, ""]
     if row["reserve"]:
         lines.append(f"🛠 보충·취약점 점검 | {row['reserve']}분")
         if not allocation:
@@ -411,8 +430,14 @@ def make_message(schedule, state, day, exam, test=False, allocation=None):
             lines.append(f"보충 완료 입력: 보충 {day} {sum(item['minutes'] for item in allocation)}분 (실제 완료분에 맞게 수정)")
         for item in allocation:
             origin = dt.date.fromisoformat(item["origin"])
-            brief = schedule[origin]["tasks"][item["step"]]
-            lines.append(f"• {origin:%m/%d} STEP {item['step']+1} · {item['minutes']}분: {brief[:120]}")
+            source = schedule[origin]
+            brief = source["tasks"][item["step"]]
+            if integrated_cost(source) and item["step"] < 2:
+                label = ("통합학습·이론 확인", "통합학습·문제 확인")[item["step"]]
+                brief = brief.split(": ", 1)[1].split(" ｜ ", 1)[0]
+            else:
+                label = f"STEP {item['step']+1}"
+            lines.append(f"• {origin:%m/%d} {label} · {item['minutes']}분: {brief[:120]}")
     pending = pending_tasks(schedule, state, day)
     if pending:
         total = sum(x["minutes"] for x in pending)
