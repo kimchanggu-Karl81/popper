@@ -1,97 +1,192 @@
+import argparse
 import csv
 import datetime as dt
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
-import argparse
-import shutil
+import contextlib
+import io
 import study
 
+D = dt.date.fromisoformat
+EXAM = D("2027-04-24")
+START = D("2027-01-18")
+END = D("2027-04-23")
+FIRST_REVIEW = D("2027-04-10")
+
+def state():
+    return {"offset": 0, "days": {}, "records": {}, "allocations": {}, "catchup": {}}
+
+def args(**kwargs):
+    return argparse.Namespace(**({"validate": False, "test": False, "collect": False, "test_date": None} | kwargs))
 
 class TaxStudyTests(unittest.TestCase):
     def setUp(self):
         self.schedule = study.load_schedule()
+        self.state = state()
+        self.env = patch.dict(os.environ, {"EXAM_DATE": "", "TELEGRAM_CHAT_ID": "mock"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
 
-    def test_v6_totals(self):
-        self.assertEqual(len(self.schedule), 82)
-        self.assertEqual(sum(r["hours"] for r in self.schedule.values()), 257)
-        self.assertEqual(min(self.schedule), dt.date(2027, 2, 1))
-        self.assertEqual(max(self.schedule), dt.date(2027, 4, 23))
-        counts = {}
-        for row in self.schedule.values():
-            counts[row["subject"]] = counts.get(row["subject"], 0) + row["hours"]
-        self.assertEqual(counts, {"세법학개론": 152, "재무회계": 36,
-                                  "원가관리회계": 36, "재정학": 33})
-        for day, row in self.schedule.items():
-            if row["subject"] == "세법학개론":
-                self.assertEqual(len(row["detail"].splitlines()), 4)
+    def test_totals_and_cutoff(self):
+        s = self.schedule
+        self.assertEqual((min(s),max(s),len(s)), (START,END,96))
+        self.assertEqual(sum(r["hours"] for r in s.values()),301)
+        core=[r for r in s.values() if r["phase"]=="정규"]
+        review=[r for r in s.values() if r["phase"]=="최종복습"]
+        self.assertEqual((len(core),sum(r["hours"] for r in core),sum(r["reserve"] for r in core)),(82,257,2460))
+        self.assertEqual((len(review),sum(r["hours"] for r in review),sum(r["reserve"] for r in review)),(14,44,0))
+        self.assertEqual(max(d for d,r in s.items() if r["phase"]=="정규"),D("2027-04-09"))
+        self.assertEqual(min(d for d,r in s.items() if r["phase"]=="최종복습"),FIRST_REVIEW)
+        counts={}
+        for row in s.values():
+            counts[row["subject"]]=counts.get(row["subject"],0)+row["hours"]
+            self.assertEqual(sum(row["minutes"])+row["reserve"],row["hours"]*60)
+        self.assertEqual(counts,{"세법학개론":178,"재무회계":42,"원가관리회계":42,"재정학":39})
+        self.assertEqual(sum(sum(r["minutes"]) for r in core),216*60)
+        self.assertIn("부가가치세",s[START]["detail"])
+        self.assertIn("최종 진단",s[D("2027-04-09")]["detail"])
 
     def test_bom_and_multiline(self):
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "schedule.csv"
-            for encoding in ("utf-8", "utf-8-sig"):
-                with path.open("w", encoding=encoding, newline="") as f:
-                    w = csv.writer(f)
-                    w.writerow(study.HEADERS)
-                    w.writerow(["2027-02-01", "월", "3",
-                                '세법학개론 | 3시간\n세법엔딩, "예제"\n김영서 기출테마'])
-                self.assertEqual(study.load_schedule(path)[dt.date(2027, 2, 1)]["detail"],
-                                 '세법학개론 | 3시간\n세법엔딩, "예제"\n김영서 기출테마')
+            p=Path(temp)/"schedule.csv"
+            for enc in ("utf-8","utf-8-sig"):
+                with (study.ROOT/"schedule.csv").open(encoding="utf-8-sig",newline="") as f:
+                    rows=list(csv.reader(f))
+                rows[1][3] += ', "예제"'
+                with p.open("w",encoding=enc,newline="") as f:
+                    csv.writer(f).writerows(rows)
+                self.assertTrue(study.load_schedule(p)[START]["detail"].endswith(', "예제"'))
 
-    def test_messages(self):
+    def test_all_messages_and_backlog_stress(self):
+        for d in self.schedule:
+            self.state["days"][str(d)]="missed"
         for day in self.schedule:
-            msg = study.make_message(self.schedule, {"days": {}}, day, dt.date(2027, 4, 24))
-            self.assertLess(len(msg.encode("utf-16-le")) // 2, 4096)
+            message=study.make_message(self.schedule,self.state,day,EXAM)
+            self.assertLessEqual(len(message.encode("utf-16-le"))//2,4096)
+            self.assertIn("🎯 2027 세무사 합격 프로젝트",message)
+        self.assertIn("최종 복습 전용",study.make_message(self.schedule,self.state,FIRST_REVIEW,EXAM))
 
-    def test_prestart_test_does_not_touch_progress(self):
+    def test_detailed_record(self):
+        reply=study.record_text("기록 2027-01-18 140분 1완료 2부분 3미완료 4/6 정답3",self.schedule,self.state,START)
+        self.assertIn("완료",reply)
+        self.assertEqual(self.state["days"][str(START)],"partial")
+        r=self.state["records"][str(START)]
+        self.assertEqual((r["actual"],r["solved"],r["target"],r["correct"]),(140,4,6,3))
+        self.assertEqual(study.remaining_base(self.schedule,self.state,START),[0,20,25])
+        self.assertIn("75.0%",study.status_text(self.schedule,self.state,START))
+
+    def test_structured_korean_and_sent_date(self):
+        reply=study.record_text("기록 오늘 실제 2시간 20분, 이론 완료, 계산 부분, 오답 미완료, 6문제 중 4문제, 정답 3개",
+                                self.schedule,self.state,D("2027-01-19"),sent_day=START)
+        self.assertIn("2027-01-18",reply)
+        self.assertEqual(self.state["records"][str(START)]["actual"],140)
+        self.assertEqual(self.state["records"][str(START)]["solved"],4)
+        self.assertNotIn("2027-01-19",self.state["records"])
+
+    def test_bad_or_future_input_unchanged(self):
+        snapshot=json.dumps(self.state)
+        for line in ["기록 2027-01-18 140분 1완료 2부분 3미완료 7/6 정답3",
+                     "기록 2027-01-19 140분 1완료 2부분 3미완료",
+                     "기록 2027-01-18 -1분 1완료 2완료 3완료",
+                     "기록 2027-01-18 90분 1완료 2완료 3완료 4/6"]:
+            self.assertTrue(study.record_text(line,self.schedule,self.state,START).startswith("⚠️"))
+            self.assertEqual(json.dumps(self.state),snapshot)
+
+    def test_same_subject_fifo_and_correction(self):
+        study.record_text("기록 2027-01-18 140분 1완료 2부분 3미완료 4/6 정답3",self.schedule,self.state,START)
+        self.assertEqual(study.allocation_for(self.schedule,self.state,D("2027-01-19")),[])
+        d=D("2027-01-20")
+        a=study.allocation_for(self.schedule,self.state,d)
+        self.assertEqual([i["minutes"] for i in a],[20,10])
+        self.assertEqual([i["step"] for i in a],[1,2])
+        self.state["allocations"][str(d)]=a
+        self.assertIn("30/30",study.record_text("보충 2027-01-20 30분",self.schedule,self.state,d))
+        study.record_text("보충 2027-01-20 30분",self.schedule,self.state,d)
+        next_a=study.allocation_for(self.schedule,self.state,D("2027-01-22"))
+        self.assertEqual(sum(x["minutes"] for x in next_a),15)
+        self.assertEqual(study.stats(self.schedule,self.state,phase="정규")["done"],135)
+        # Changing cumulative catch-up down restores pending workload; never double-count.
+        study.record_text("보충 2027-01-20 10분",self.schedule,self.state,d)
+        self.assertEqual(sum(x["minutes"] for x in study.pending_tasks(self.schedule,self.state,D("2027-01-22"))),35)
+
+    def test_protected_final_review_and_overflow(self):
+        self.state["days"]["2027-04-09"]="missed"
+        self.assertEqual(study.allocation_for(self.schedule,self.state,FIRST_REVIEW),[])
+        message=study.make_message(self.schedule,self.state,FIRST_REVIEW,EXAM)
+        self.assertIn("최종 복습기간은 자동 침범하지 않습니다",message)
+        self.assertIn("보충시간 부족",message)
+
+    def test_unreported_not_inferred_as_missed(self):
+        self.assertEqual(study.pending_tasks(self.schedule,self.state,D("2027-01-20")),[])
+        self.assertIn("미기록 2일",study.make_message(self.schedule,self.state,D("2027-01-20"),EXAM))
+
+    def test_weak_topic(self):
+        study.record_text("기록 2027-01-18 140분 1완료 2부분 3미완료 4/6 정답2",self.schedule,self.state,START)
+        self.assertEqual(study.weak_topics(self.schedule,self.state,D("2027-01-19"))[0][2:],(2,4))
+
+    def test_test_before_start_and_whitespace_no_state_change(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            shutil.copy(study.ROOT / "schedule.csv", root)
-            state = root / "progress.json"
-            state.write_text(json.dumps({"offset": 123, "days": {"2026-12-20": "done"},
-                                         "other": "retained"}))
-            original = state.read_bytes()
-            calls = []
-            def mock_api(method, **data):
-                calls.append((method, data))
-                return {}
-            args = argparse.Namespace(validate=False, test=True, collect=False, test_date=None)
-            with patch.dict(os.environ, {"EXAM_DATE": "", "TELEGRAM_CHAT_ID": "mock"}):
-                study.run(args, dt.date(2026, 12, 25), root, mock_api)
-            self.assertEqual([c[0] for c in calls], ["sendMessage"])
-            self.assertIn("2027년 2월 1일", calls[0][1]["text"])
-            self.assertIn("테스트", calls[0][1]["text"])
-            self.assertNotIn("reply_markup", calls[0][1])
-            self.assertEqual(original, state.read_bytes())
+            root=Path(temp);shutil.copy(study.ROOT/"schedule.csv",root)
+            p=root/"progress.json"
+            p.write_text(json.dumps({"offset":123,"days":{"2026-12-20":"done"},"other":"retained"}))
+            original=p.read_bytes()
+            calls=[]
+            def mock(method,**data):
+                calls.append((method,data));return {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                study.run(args(test=True,test_date=" 2027-01-18 "),D("2026-12-25"),root,mock)
+            self.assertEqual([c[0] for c in calls],["sendMessage"])
+            self.assertIn("2027년 1월 18일",calls[0][1]["text"])
+            self.assertNotIn("reply_markup",calls[0][1])
+            self.assertEqual(p.read_bytes(),original)
 
-    def test_scheduled_prestart_skips_and_callback_preserves(self):
+    def test_collect_preserves_history_and_filters_chat(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            shutil.copy(study.ROOT / "schedule.csv", root)
-            state = root / "progress.json"
-            existing = {"offset": 5, "days": {"2026-12-20": "done"}, "other": "retained"}
-            study.save_state(state, existing)
-            calls = []
-            def mock_api(method, **data):
-                calls.append(method)
-                if method == "getUpdates":
-                    return [{"update_id": 5, "callback_query": {"id": "mock",
-                            "message": {"chat": {"id": "mock"}}, "data": "study:2027-02-01:done"}}]
+            root=Path(temp);shutil.copy(study.ROOT/"schedule.csv",root)
+            p=root/"progress.json"
+            study.save_state(p,{"offset":5,"days":{"2026-12-20":"done"},"other":"retained"})
+            updates=[
+                {"update_id":5,"message":{"chat":{"id":"other"},"text":"기록 2027-01-18 1분 1미완료 2미완료 3미완료"}},
+                {"update_id":6,"message":{"chat":{"id":"mock"},"text":"기록 2027-01-18 140분 1완료 2부분 3미완료 4/6 정답3"}},
+                {"update_id":7,"callback_query":{"id":"x","message":{"chat":{"id":"mock"}},"data":"study:2027-01-18:done"}},
+            ]
+            def mock(method,**data):
+                return updates if method=="getUpdates" else {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                study.run(args(collect=True),START,root,mock)
+            updated=study.load_state(p)
+            self.assertEqual(updated["offset"],8)
+            self.assertEqual(updated["days"],{"2026-12-20":"done","2027-01-18":"partial"})
+            self.assertEqual(updated["other"],"retained")
+            self.assertEqual(updated["records"][str(START)]["actual"],140)
+
+    def test_legacy_buttons_and_schedule(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);shutil.copy(study.ROOT/"schedule.csv",root)
+            calls=[]
+            def mock(method,**data):
+                calls.append((method,data))
+                if method=="getUpdates":
+                    return [{"update_id":0,"callback_query":{"id":"x","message":{"chat":{"id":"mock"}},"data":"study:2027-01-18:done"}}]
                 return {}
-            args = argparse.Namespace(validate=False, test=False, collect=False, test_date=None)
-            with patch.dict(os.environ, {"EXAM_DATE": "", "TELEGRAM_CHAT_ID": "mock"}):
-                study.run(args, dt.date(2026, 12, 25), root, mock_api)
-                self.assertEqual(calls, [])
-                study.run(args, dt.date(2027, 2, 1), root, mock_api)
-            self.assertEqual(calls, ["getUpdates", "answerCallbackQuery", "sendMessage"])
-            updated = study.load_state(state)
-            self.assertEqual(updated["days"], {"2026-12-20": "done", "2027-02-01": "done"})
-            self.assertEqual(updated["offset"], 6)
-            self.assertEqual(updated["other"], "retained")
+            with contextlib.redirect_stdout(io.StringIO()):
+                study.run(args(),D("2026-12-25"),root,mock)
+                self.assertEqual(calls,[])
+                study.run(args(),START,root,mock)
+            stat=study.load_state(root/"progress.json")
+            self.assertEqual(stat["days"][str(START)],"done")
+            self.assertIn("reply_markup",calls[-1][1])
+            self.assertEqual(study.stats(self.schedule,stat)["actual_days"],0)
 
+    def test_exam_date_variable_guard(self):
+        with patch.dict(os.environ,{"EXAM_DATE":"2027-04-25"}):
+            with self.assertRaises(ValueError):
+                study.run(args(validate=True))
 
-if __name__ == "__main__":
+if __name__=="__main__":
     unittest.main()
