@@ -2,12 +2,19 @@ name: Tax Study Reminder
 
 on:
   schedule:
-    - cron: '0 10 * * *'
-    - cron: '15 16 * * *'
+    - cron: '0 10 * * *'  # 19:00 KST
+    - cron: '15 16 * * *' # 01:15 KST
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'test = notification preview, collect = collect submitted study records'
+        type: choice
+        options:
+          - test
+          - collect
+        default: test
       test_date:
-        description: 'Optional preview date YYYY-MM-DD'
+        description: 'Optional test date YYYY-MM-DD'
         type: string
         required: false
 
@@ -22,20 +29,16 @@ jobs:
   reminder:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
       - name: Validate tax study schedule and code
         run: |
           python -m py_compile study.py
           python study.py --validate
           python -m unittest discover -s tests -p 'test_tax_study.py' -v
-
       - name: Send reminder or collect completion
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TAX_TELEGRAM_BOT_TOKEN }}
@@ -43,10 +46,13 @@ jobs:
           EXAM_DATE: ${{ vars.EXAM_DATE }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
+          MODE: ${{ inputs.mode }}
           TEST_DATE: ${{ inputs.test_date }}
         run: |
           if [ "$EVENT_NAME" = 'workflow_dispatch' ]; then
-            if [ -n "$TEST_DATE" ]; then
+            if [ "$MODE" = 'collect' ]; then
+              python study.py --collect
+            elif [ -n "$TEST_DATE" ]; then
               python study.py --test --test-date "$TEST_DATE"
             else
               python study.py --test
@@ -56,9 +62,8 @@ jobs:
           else
             python study.py
           fi
-
       - name: Save study progress only
-        if: always() && github.event_name == 'schedule'
+        if: always() && (github.event_name == 'schedule' || inputs.mode == 'collect')
         run: |
           if [ -f progress.json ]; then
             git config user.name 'study-bot'
