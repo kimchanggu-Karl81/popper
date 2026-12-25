@@ -117,33 +117,112 @@ def completed_hours(schedule, state, prefix=""):
                and state["days"].get(day.isoformat()) == "done")
 
 
+
 def make_message(schedule, state, day, exam, test=False):
     row = schedule[day]
     planned = sum(r["hours"] for r in schedule.values())
     completed = completed_hours(schedule, state)
-    lines = [
-        "🧪 테스트 알림 (완료 기록에 반영되지 않음)" if test else "📚 세무사 하루 한 과목 집중학습",
-        f"{day} ({WEEKDAYS[day.weekday()]}) · DAY {list(schedule).index(day)+1}/{len(schedule)}",
-        f"시험 D-{(exam-day).days} (설정일 기준)",
-        f"19:00 공부 알림 / 오늘 {row['hours']}시간 집중 학습",
-        row["detail"],
-        f"누적 완료 일정: {completed}/{planned}시간 ({completed/planned:.1%}, 실측 아님)",
+    rate = completed / planned
+    filled = min(10, int(rate * 10))
+    bar = "█" * filled + "░" * (10 - filled)
+    day_num = list(schedule).index(day) + 1
+    weekday = WEEKDAYS[day.weekday()]
+
+    lines = []
+
+    if test:
+        lines += ["🧪 테스트 알림 (학습기록 미반영)", ""]
+
+    lines += [
+        "🎯 2027 세무사 합격 프로젝트",
+        "",
+        f"📅 {day.year}년 {day.month}월 {day.day}일 ({weekday})",
+        f"🔥 DAY {day_num}/{len(schedule)} ｜ 시험 D-{(exam-day).days}",
+        "",
+        "━━━━━━━━━━━━━━━━━",
+        "📚 오늘의 집중 학습",
+        "",
+        f"📖 과목 : {row['subject']}",
+        f"⏰ 목표 : {row['hours']}시간",
+        "🕖 공부 알림 : 오후 7시",
+        "",
+        "━━━━━━━━━━━━━━━━━",
+        ""
     ]
+
+    detail = row["detail"].splitlines()
+
+    if row["subject"] == "세법학개론":
+        lines += [
+            "📘 STEP 1. 핵심이론",
+            detail[1],
+            "",
+            "🧮 STEP 2. 기출계산",
+            detail[2],
+            "",
+            "📝 STEP 3. 오답정리",
+            detail[3],
+        ]
+    else:
+        lines += [
+            "📘 오늘의 학습 단원",
+            row["detail"],
+            "",
+            "📝 핵심 개념 및 오답 정리"
+        ]
+
+    lines += [
+        "",
+        "━━━━━━━━━━━━━━━━━",
+        "📊 전체 학습 달성률",
+        "",
+        f"{bar} {rate:.1%}",
+        f"⏱ 누적 완료 : {completed}/{planned}시간",
+        "※ 완료 버튼 기준 예정시간",
+    ]
+
     if day.weekday() == 6:
-        lines += ["", "다음 주 계획"]
-        # Compact preview prevents Telegram's 4096-character limit.
+        lines += [
+            "",
+            "━━━━━━━━━━━━━━━━━",
+            "📆 다음 주 학습계획",
+            ""
+        ]
+
         for i in range(1, 8):
             future = day + dt.timedelta(days=i)
+
             if future in schedule:
                 r = schedule[future]
-                detail = r["detail"].splitlines()
-                topic = detail[1] if r["subject"] == "세법학개론" else detail[0]
-                lines.append(f"{future:%m/%d}: {r['subject']} {r['hours']}시간 · {topic}")
+                lines.append(
+                    f"▪️ {future:%m/%d} "
+                    f"{WEEKDAYS[future.weekday()]}요일 : "
+                    f"{r['subject']} ({r['hours']}시간)"
+                )
+
     if day.day == 1:
         previous = (day - dt.timedelta(days=1)).strftime("%Y-%m")
-        done = sum(d.isoformat().startswith(previous) and state["days"].get(d.isoformat()) == "done"
-                   for d in schedule)
-        lines += ["", f"지난달 완료 {done}일 / {completed_hours(schedule, state, previous)}시간 (예정시간 기준)"]
+
+        done = sum(
+            d.isoformat().startswith(previous)
+            and state["days"].get(d.isoformat()) == "done"
+            for d in schedule
+        )
+
+        lines += [
+            "",
+            "━━━━━━━━━━━━━━━━━",
+            "🏆 지난달 학습 성과",
+            f"✅ 완료 : {done}일",
+            f"⏱ 학습시간 : {completed_hours(schedule, state, previous)}시간"
+        ]
+
+    lines += [
+        "",
+        "━━━━━━━━━━━━━━━━━",
+        "💪 하루 한 과목, 오늘의 목표를 완수하세요!"
+    ]
+
     return "\n".join(lines)
 
 
