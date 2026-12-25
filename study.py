@@ -1,4 +1,4 @@
-"""Tax study v11: CSV plan, detailed progress and bounded catch-up. Stdlib only."""
+"""Tax study v12: CSV plan, detailed progress and bounded catch-up. Stdlib only."""
 import argparse
 import csv
 import datetime as dt
@@ -64,7 +64,7 @@ def load_state(path):
             or state["offset"] < 0 or not isinstance(state.get("days"), dict)):
         raise ValueError("progress.json schema unsupported; original preserved")
     # Preserve old and unknown fields. Never reset existing study history.
-    for key in ("records", "allocations", "catchup"):
+    for key in ("records", "allocations", "catchup", "wrong_notes"):
         state.setdefault(key, {})
         if not isinstance(state[key], dict):
             raise ValueError("progress.json extension schema unsupported; original preserved")
@@ -213,6 +213,189 @@ def weak_topics(schedule, state, before):
     return result[-5:]
 
 
+# V12: structured error notebook, kept in the existing progress.json.
+BOOKS = {
+    "객관식세법1": "세법학개론", "세법엔딩": "세법학개론", "기타 세법 자료": "세법학개론",
+    "김재호 기출BEST": "재무회계", "공영묵 원가관리": "원가관리회계",
+    "정병열 재정학연습": "재정학",
+}
+BOOK_ALIASES = {
+    "2027 객관식세법1": "객관식세법1", "원재훈 세법엔딩": "세법엔딩",
+    "공영묵 원가관리(객관식)": "공영묵 원가관리", "김재호 기출베스트": "김재호 기출BEST",
+}
+REASONS = ("개념 이해 부족", "공식 및 조문 암기 부족", "계산 실수", "문제 해석 오류", "시간 부족", "별도 분류 안 함")
+WRONG_HELP = (
+    "오답 오늘 | 김재호 기출BEST | CH 02 | 3,7,9 | 계산 실수\n"
+    "오답재풀이 오늘 | 김재호 기출BEST | CH 02 | 3,7 | 정답\n"
+    "재풀이 결과: 정답 또는 오답. 같은 날짜는 한 번만 계산됩니다.\n"
+    "오답현황 [과목] [페이지] / 취약문제 [과목] [페이지] / 오답복습 [과목] [페이지]\n"
+    "세법 객관식세법1은 세목과 챕터를 모두 입력하세요 (예: 부가가치세법 CH 02)."
+)
+
+
+def normalize_chapter(chapter):
+    chapter = " ".join(chapter.split()).upper()
+    if not re.fullmatch(r"[가-힣A-Z0-9 .()\-]{1,40}", chapter):
+        raise ValueError()
+    chapter = re.sub(r"\bCH\s*0*(\d+)\b", lambda m: f"CH {int(m[1]):02d}", chapter)
+    return chapter
+
+
+def note_summary(note, through=None):
+    cutoff = day_key(through) if through else "9999-12-31"
+    events = [(d,e) for d,e in sorted(note["events"].items()) if d <= cutoff]
+    wrongs = 0
+    streak = 0
+    last_wrong = ""
+    for date, event in events:
+        if event.get("wrong") or event.get("result") == "오답":
+            wrongs += 1
+            last_wrong = date
+            streak = 0
+        # A correct retry on the same day can count as the first of two distinct days.
+        if event.get("result") == "정답":
+            streak += 1
+    return wrongs, streak, last_wrong
+
+
+def notes_sorted(state, through, subject=None, active_only=False, weak_only=False):
+    result = []
+    for note in state.get("wrong_notes", {}).values():
+        if subject and note["subject"] != subject:
+            continue
+        count, streak, last_wrong = note_summary(note, through)
+        if not count or (active_only and streak >= 2) or (weak_only and count < 2):
+            continue
+        result.append((note, count, streak, last_wrong))
+    return sorted(result, key=lambda x: (x[2] >= 2, -x[1], x[3], x[0]["book"], x[0]["chapter"], x[0]["problem"]))
+
+
+def note_line(item):
+    note, count, streak, _ = item
+    label = "극복 완료" if streak >= 2 else ("집중 관리" if count >= 3 else "취약" if count == 2 else "복습 대기")
+    reason = note["events"].get(item[3],{}).get("reason")
+    return f"• {note['book']} {note['chapter']} {note['problem']}번 | 오답 {count}일 · 연속정답 {min(streak,2)}/2 · {label}" + (f" · {reason}" if reason and reason != REASONS[-1] else "")
+
+
+def wrong_query(cmd, tokens, schedule, state, today):
+    subject = None
+    page = 1
+    args = tokens[1:]
+    if args and args[0] in set(SUBJECTS) | {"세법"}:
+        subject = "세법학개론" if args[0] == "세법" else args[0]
+        args = args[1:]
+    elif cmd == "오답복습" and today in schedule:
+        subject = schedule[today]["subject"]
+    if args:
+        if len(args) != 1 or not re.fullmatch(r"[1-9]\d{0,5}", args[0]):
+            return "⚠️ 과목명 또는 페이지 번호를 확인하세요.\n" + WRONG_HELP
+        page = int(args[0])
+    items = notes_sorted(state,today,subject,active_only=cmd!="오답현황",weak_only=cmd=="취약문제")
+    total = len(items)
+    pages = max(1,(total+9)//10)
+    if page > pages:
+        return f"⚠️ 총 {pages}페이지입니다."
+    title = f"📕 {cmd} | {subject or '전체 과목'} | {page}/{pages}p"
+    if not items:
+        return title + "\n등록된 해당 문제가 없습니다."
+    return "\n".join([title, f"총 {total}문제"] + [note_line(x) for x in items[(page-1)*10:page*10]])
+
+
+def wrong_command(text, cmd, schedule, state, today, sent_day):
+    if cmd in ("오답현황", "취약문제"):
+        return wrong_query(cmd,text.strip().split(),schedule,state,today)
+    if "|" not in text and cmd == "오답복습":
+        return wrong_query(cmd,text.strip().split(),schedule,state,today)
+    # Accept the earlier human-readable example as well as the unambiguous pipe syntax.
+    if "|" not in text and cmd == "오답":
+        match = re.fullmatch(r"오답\s+(\S+)\s+(.+?)\s+(CH\s*\d+)\s+문제\s+([\d, ]+)(?:\s*/\s*(.+))?",text.strip(),re.I)
+        if match:
+            date,book,ch,nums,reason = match.groups()
+            text = " | ".join(["오답 "+date,book,ch,nums,reason or REASONS[-1]])
+    parts = [p.strip() for p in text.split("|")]
+    try:
+        if len(parts) not in (4,5):
+            raise ValueError()
+        first = parts[0].split()
+        if len(first) != 2:
+            raise ValueError()
+        raw = first[1]
+        sent = sent_day or today
+        day = sent if raw=="오늘" else sent-dt.timedelta(days=1) if raw=="어제" else dt.date.fromisoformat(raw)
+        if day not in schedule or day > today:
+            return "⚠️ 일정에 없는 날짜 또는 미래 날짜는 기록할 수 없습니다."
+        book = BOOK_ALIASES.get(parts[1],parts[1])
+        if book not in BOOKS or BOOKS[book] != schedule[day]["subject"]:
+            return "⚠️ 해당 학습일의 과목과 교재가 일치하지 않습니다.\n" + WRONG_HELP
+        chapter = normalize_chapter(parts[2])
+        if book=="객관식세법1" and not re.fullmatch(r"(부가가치세법|법인세법|소득세법) CH \d{2}",chapter):
+            return "⚠️ 객관식세법1은 세목과 챕터를 모두 입력하세요. 예: 법인세법 CH 03"
+        numbers = [s.strip() for s in parts[3].split(",")]
+        if not 1 <= len(numbers) <= 30 or any(not re.fullmatch(r"[0-9]{1,4}",s) or not 1<=int(s)<=9999 for s in numbers):
+            raise ValueError()
+        numbers = sorted(set(map(int,numbers)))
+        value = parts[4] if len(parts)==5 else REASONS[-1]
+        if cmd=="오답" and value not in REASONS:
+            raise ValueError()
+        if cmd in ("오답재풀이","오답복습") and value not in ("정답","오답"):
+            raise ValueError()
+        if cmd=="오답극복":
+            if len(parts)!=4:
+                raise ValueError()
+            value="정답"
+        if cmd=="오답취소" and len(parts)!=4:
+            raise ValueError()
+    except (ValueError,IndexError,OverflowError):
+        return "⚠️ 오답 입력 형식을 확인하세요.\n"+WRONG_HELP
+    keys = [json.dumps([book,chapter,n],ensure_ascii=False,separators=(",",":")) for n in numbers]
+    notebook = state.get("wrong_notes",{})
+    when = day_key(day)
+    if cmd != "오답":
+        if any(k not in notebook or not note_summary(notebook[k],day)[0] for k in keys):
+            return "⚠️ 해당 날짜까지 등록된 오답이 아닌 문제가 포함됩니다. 먼저 오답을 등록하세요."
+    if cmd=="오답취소":
+        if any(when not in notebook[k]["events"] for k in keys):
+            return "⚠️ 취소할 해당 날짜 기록이 없습니다."
+        for k in keys:
+            del notebook[k]["events"][when]
+            if not notebook[k]["events"]:
+                del notebook[k]
+        return f"✅ {day} 오답/재풀이 기록 {len(keys)}개 취소 (다른 날짜 기록 보존)"
+    notebook = state.setdefault("wrong_notes",{})
+    count_done = 0
+    for k,n in zip(keys,numbers):
+        note = notebook.setdefault(k,dict(book=book,subject=BOOKS[book],chapter=chapter,problem=n,events={}))
+        event = note["events"].setdefault(when,{})
+        if cmd=="오답":
+            event["wrong"] = True
+            event["reason"] = value
+        else:
+            event["result"] = value
+            if value == "오답":
+                event["wrong"] = True
+        count_done += note_summary(note,today)[1]>=2
+    suffix = "" if cmd=="오답" else f" · 극복 완료 {count_done}문제"
+    return f"✅ {day} {book} {chapter} {len(keys)}문제 {'오답' if cmd=='오답' else '재풀이'} 기록{suffix}\n같은 날짜의 중복 입력은 중복 합산하지 않습니다."
+
+
+def wrong_review_lines(row,state,day,allocation):
+    items = notes_sorted(state,day-dt.timedelta(days=1),row["subject"],active_only=True)
+    if not items:
+        return []
+    # The existing catch-up allocation stays intact. Use only existing review time
+    # plus any unallocated reserve. No extra scheduled minutes or progress credit.
+    free = max(0,row["reserve"]-sum(a["minutes"] for a in allocation))
+    budget = row["minutes"][2]+free
+    limit = min(6,max(1,budget//5))
+    lines = ["",f"📕 오늘의 누적 오답 복습 | 미극복 {len(items)}문제",
+             f"기존 오답정리 {row['minutes'][2]}분" + (f" + 남은 보충 {free}분" if free else "") + " 안에서 선별 (추가 학습시간 없음)"]
+    lines += [note_line(item) for item in items[:limit]]
+    if len(items)>limit:
+        lines.append(f"나머지 {len(items)-limit}문제: 오답복습 명령으로 조회")
+    lines.append("재풀이 후 오답재풀이 명령으로 정답/오답을 기록하세요.")
+    return lines
+
+
 def record_text(text, schedule, state, today, sent_day=None):
     """Structured Korean input. Return acknowledgment, no raw input stored."""
     tokens = text.strip().split()
@@ -223,6 +406,8 @@ def record_text(text, schedule, state, today, sent_day=None):
         return help_text()
     if cmd in ("현황", "status"):
         return status_text(schedule, state, today)
+    if cmd in ("오답", "오답재풀이", "오답현황", "오답복습", "취약문제", "오답극복", "오답취소"):
+        return wrong_command(text,cmd,schedule,state,today,sent_day)
     if cmd not in ("기록", "record", "보충", "catchup"):
         return None
     try:
@@ -304,7 +489,7 @@ def help_text():
             "오늘/어제는 텔레그램 메시지 발송일(KST) 기준입니다. 정해진 문장 형식만 지원합니다.\n"
             "보충 2027-01-20 30분 (그날 배정된 보충과제 누적 완료 분)\n"
             "현황 (누적 진도 및 취약 과목)\n"
-            "같은 날짜를 다시 기록하면 수정됩니다. 실제시간에는 보충시간도 포함하세요.")
+            "같은 날짜를 다시 기록하면 수정됩니다. 실제시간에는 보충시간도 포함하세요.\n\n" + WRONG_HELP)
 
 
 def status_text(schedule, state, today):
@@ -320,6 +505,9 @@ def status_text(schedule, state, today):
              f"정규 완료 {core['done']} / {core['planned']}분 (경과일 기준)"]
     if s["solved_with_score"]:
         lines.append(f"기록된 문제 정답률 {s['correct']/s['solved_with_score']:.1%}")
+    notes = notes_sorted(state,today)
+    if notes:
+        lines.append(f"📕 누적 오답 {len(notes)}문제 · 미극복 {sum(x[2]<2 for x in notes)}문제 · 오답현황")
     weak = weak_topics(schedule, state, today+dt.timedelta(days=1))
     if weak:
         lines += ["⚠️ 최근 정답률 70% 미만 학습일"] + [f"{d:%m/%d} {sub}: {c}/{n}" for d, sub, c, n in weak]
@@ -438,6 +626,8 @@ def make_message(schedule, state, day, exam, test=False, allocation=None):
             else:
                 label = f"STEP {item['step']+1}"
             lines.append(f"• {origin:%m/%d} {label} · {item['minutes']}분: {brief[:120]}")
+    review_lines = wrong_review_lines(row,state,day,allocation)
+    review_index = len(lines)
     pending = pending_tasks(schedule, state, day)
     if pending:
         total = sum(x["minutes"] for x in pending)
@@ -481,6 +671,14 @@ def make_message(schedule, state, day, exam, test=False, allocation=None):
     lines += ["", sep, "💪 하루 한 과목, 오늘의 목표를 완수하세요!", "",
               "📝 상세 입력: 기록 날짜 실제분 1완료 2부분 3미완료 4/6 정답3"]
     message = "\n".join(lines)
+    if review_lines:
+        candidate = "\n".join(lines[:review_index] + review_lines + lines[review_index:])
+        if len(candidate.encode("utf-16-le"))//2 <= 4096:
+            message = candidate
+        else:
+            candidate = "\n".join(lines[:review_index] + ["📕 누적 오답 복습: 오답복습 명령으로 조회"] + lines[review_index:])
+            if len(candidate.encode("utf-16-le"))//2 <= 4096:
+                message = candidate
     if len(message.encode("utf-16-le"))//2 > 4096:
         raise ValueError("Telegram message exceeds safe length")
     return message
