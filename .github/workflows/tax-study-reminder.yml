@@ -2,141 +2,71 @@ name: Tax Study Reminder
 
 on:
   schedule:
-    - cron: '47 9 * * *'  # 18:47 KST, wait until 19:00
-    - cron: '17 15 * * *' # 00:17 KST, wait until 00:30 next calendar day
+    - cron: '0 10 * * *'
+    - cron: '15 16 * * *'
   workflow_dispatch:
     inputs:
-      reminder_type:
-        description: 'plan = daily plan / review = study check'
-        type: choice
-        options:
-          - plan
-          - review
-        default: plan
       test_date:
-        description: 'Optional study date YYYY-MM-DD (e.g. 2027-02-01)'
+        description: 'Optional preview date YYYY-MM-DD'
         type: string
         required: false
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: tax-study
+  cancel-in-progress: false
 
 jobs:
   reminder:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+
     steps:
-      - name: Send tax study reminder
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate tax study schedule and code
+        run: |
+          python -m py_compile study.py
+          python study.py --validate
+          python -m unittest discover -s tests -p 'test_tax_study.py' -v
+
+      - name: Send reminder or collect completion
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TAX_TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TAX_STUDY_SCHEDULE: ${{ secrets.TAX_STUDY_SCHEDULE }}
+          EXAM_DATE: ${{ vars.EXAM_DATE }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
-          REMINDER_TYPE: ${{ inputs.reminder_type }}
           TEST_DATE: ${{ inputs.test_date }}
         run: |
-          python3 - <<'PY'
-          import csv
-          import io
-          import json
-          import os
-          import time
-          import urllib.request
-          import urllib.error
-          from datetime import date, datetime, time as clock, timedelta
-          from zoneinfo import ZoneInfo
+          if [ "$EVENT_NAME" = 'workflow_dispatch' ]; then
+            if [ -n "$TEST_DATE" ]; then
+              python study.py --test --test-date "$TEST_DATE"
+            else
+              python study.py --test
+            fi
+          elif [ "$EVENT_SCHEDULE" = '15 16 * * *' ]; then
+            python study.py --collect
+          else
+            python study.py
+          fi
 
-          def parse_schedule(raw):
-              rows = list(csv.DictReader(io.StringIO(raw.strip().lstrip('\ufeff'))))
-              required = {'index', '날짜', '요일', '시간', '과목', '단원', '학습방법', '학습목표'}
-              if not rows or not required.issubset(rows[0]):
-                  raise ValueError('TAX_STUDY_SCHEDULE CSV header is missing or invalid.')
-              result = {}
-              for row in rows:
-                  key = date.fromisoformat(row['날짜'])
-                  if key in result:
-                      raise ValueError('Duplicate study date.')
-                  result[key] = row
-              return result
-
-          def make_message(row, total, kind, is_test=False):
-              marker = '🧪 테스트 알림\n' if is_test else ''
-              day = f"{row['날짜']} ({row['요일']}) · DAY {int(row['index']) + 1}/{total}"
-              detail = (f"📖 집중 과목: {row['과목']}\n"
-                        f"📌 단원: {row['단원']}\n"
-                        f"⏱ 목표 학습시간: {row['시간']}시간\n"
-                        f"🎯 학습목표: {row['학습목표']}")
-              if kind == 'plan':
-                  return (marker + '📚 세무사 하루 한 과목 집중학습\n'
-                          + day + '\n\n' + detail
-                          + '\n\n오늘은 한 과목에만 집중하세요.')
-              return (marker + '✅ 전날 세무사 학습 점검\n'
-                      + '학습일: ' + day + '\n\n' + detail
-                      + '\n\n☐ 계획한 공부 완료\n☐ 실제 공부시간 및 진도 기록'
-                      + '\n☐ 오답 및 취약단원 정리\n☐ 미완료 과제 조정'
-                      + '\n\n완료 여부를 스스로 확인하세요. 이 봇은 응답을 자동 집계하지 않습니다.')
-
-          def resolve_scheduled(now, cron):
-              if cron == '47 9 * * *':
-                  kind, target_time = 'plan', clock(19, 0)
-                  study_date = now.date()
-              elif cron == '17 15 * * *':
-                  kind, target_time = 'review', clock(0, 30)
-                  study_date = now.date() - timedelta(days=1)
-              else:
-                  raise ValueError('Unexpected cron expression.')
-              target = datetime.combine(now.date(), target_time, tzinfo=now.tzinfo)
-              return kind, study_date, target
-
-          def main():
-              raw = os.environ.get('TAX_STUDY_SCHEDULE', '')
-              token = os.environ.get('TELEGRAM_BOT_TOKEN', '')
-              chat_id = os.environ.get('TELEGRAM_CHAT_ID', '')
-              if not raw or not token or not chat_id:
-                  raise SystemExit('Required GitHub Actions secrets are missing.')
-              schedule = parse_schedule(raw)
-              tz = ZoneInfo('Asia/Seoul')
-              now = datetime.now(tz)
-              scheduled = os.environ.get('EVENT_NAME') == 'schedule'
-              test_date = os.environ.get('TEST_DATE', '').strip()
-              if scheduled:
-                  kind, study_date, target = resolve_scheduled(now, os.environ.get('EVENT_SCHEDULE'))
-              else:
-                  kind = os.environ.get('REMINDER_TYPE') or 'plan'
-                  if kind not in ('plan', 'review'):
-                      raise SystemExit('Invalid reminder type.')
-                  default_date = now.date() - timedelta(days=1) if kind == 'review' else now.date()
-                  study_date = date.fromisoformat(test_date) if test_date else default_date
-              row = schedule.get(study_date)
-              if row is None:
-                  print(f'No scheduled study on {study_date}. No Telegram message sent.')
-                  return
-              if scheduled:
-                  if now < target - timedelta(minutes=25) or now >= target + timedelta(hours=2):
-                      print('Scheduled run arrived outside the allowed same-day delivery window. Skipped.')
-                      return
-                  seconds = (target - now).total_seconds()
-                  if seconds > 0:
-                      time.sleep(seconds)
-              message = make_message(row, len(schedule), kind, is_test=bool(test_date) and not scheduled)
-              request = urllib.request.Request(
-                  f'https://api.telegram.org/bot{token}/sendMessage',
-                  data=json.dumps({'chat_id': chat_id, 'text': message}, ensure_ascii=False).encode('utf-8'),
-                  headers={'Content-Type': 'application/json'},
-                  method='POST',
-              )
-              try:
-                  with urllib.request.urlopen(request, timeout=30) as response:
-                      result = json.load(response)
-              except urllib.error.HTTPError as exc:
-                  raise SystemExit(f'Telegram HTTP error {exc.code}.') from None
-              except (urllib.error.URLError, TimeoutError):
-                  raise SystemExit('Telegram request failed; delivery may be uncertain.') from None
-              if not result.get('ok'):
-                  raise SystemExit('Telegram did not confirm delivery.')
-              print('Telegram delivery confirmed.')
-
-          if __name__ == '__main__':
-              main()
-          PY
+      - name: Save study progress only
+        if: always() && github.event_name == 'schedule'
+        run: |
+          if [ -f progress.json ]; then
+            git config user.name 'study-bot'
+            git config user.email 'study-bot@users.noreply.github.com'
+            git add -- progress.json
+            if ! git diff --cached --quiet; then
+              git commit -m 'Update study progress'
+              git pull --rebase
+              git push
+            fi
+          fi
