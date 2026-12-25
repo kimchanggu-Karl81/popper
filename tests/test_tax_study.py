@@ -57,10 +57,38 @@ class TaxStudyTests(unittest.TestCase):
             for enc in ("utf-8","utf-8-sig"):
                 with (study.ROOT/"schedule.csv").open(encoding="utf-8-sig",newline="") as f:
                     rows=list(csv.reader(f))
-                rows[1][3] += ', "예제"'
+                lines=rows[1][3].splitlines()
+                lines[2] += ', "예제"'
+                rows[1][3]="\n".join(lines)
                 with p.open("w",encoding=enc,newline="") as f:
                     csv.writer(f).writerows(rows)
-                self.assertTrue(study.load_schedule(p)[START]["detail"].endswith(', "예제"'))
+                self.assertIn(', "예제"',study.load_schedule(p)[START]["tasks"][1])
+
+    def test_textbook_independent_csv_validation(self):
+        # Changing textbook names or titles alone must not require changing Python.
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp)/"schedule.csv"
+            with (study.ROOT/"schedule.csv").open(encoding="utf-8-sig",newline="") as f:
+                rows=list(csv.reader(f))
+            lines=rows[1][3].splitlines()
+            lines[1]="대체 이론교재 (65분): 예제 단원"
+            lines[2]="대체 객관식교재 (60분): 예제 단원"
+            rows[1][3]="\n".join(lines)
+            with p.open("w",encoding="utf-8-sig",newline="") as f:
+                csv.writer(f).writerows(rows)
+            self.assertIn("대체 객관식교재",study.load_schedule(p)[START]["detail"])
+            lines[2]="대체 객관식교재 (10분): 예제 단원"
+            rows[1][3]="\n".join(lines)
+            with p.open("w",encoding="utf-8-sig",newline="") as f:
+                csv.writer(f).writerows(rows)
+            with self.assertRaises(ValueError):
+                study.load_schedule(p)
+
+    def test_objective_feedback_alias(self):
+        reply=study.record_text("기록 오늘 실제 2시간 20분, 이론 완료, 객관식 부분, 오답 미완료, 6문제 중 4문제, 정답 3개",
+                                self.schedule,self.state,START)
+        self.assertIn("완료",reply)
+        self.assertEqual(self.state["records"][str(START)]["steps"],["done","partial","missed"])
 
     def test_all_messages_and_backlog_stress(self):
         for d in self.schedule:
