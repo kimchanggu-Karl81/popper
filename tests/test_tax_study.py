@@ -51,6 +51,31 @@ class TaxStudyTests(unittest.TestCase):
         self.assertIn("부가가치세",s[START]["detail"])
         self.assertIn("최종 진단",s[D("2027-04-09")]["detail"])
 
+    def test_integrated_cost_display(self):
+        for day, row in self.schedule.items():
+            if row["subject"] != "원가관리회계":
+                continue
+            self.assertTrue(study.integrated_cost(row))
+            message=study.make_message(self.schedule,self.state,day,EXAM)
+            self.assertIn(f"챕터 통합학습 | {sum(row['minutes'][:2])}분",message)
+            self.assertIn("CH ",message)
+            self.assertNotIn("STEP 1. 핵심이론",message)
+            self.assertNotIn("STEP 2. 객관식·계산",message)
+            self.assertNotIn("p.",row["detail"])
+        day=D("2027-01-21")
+        reply=study.record_text("기록 오늘 실제 160분, 이론 완료, 계산 부분, 오답 완료, 10문제 중 8문제, 정답 6개",self.schedule,self.state,day)
+        self.assertIn("상세 학습 기록 완료",reply)
+        self.assertEqual(self.state["records"][str(day)]["steps"],["done","partial","done"])
+        self.assertIn("통합학습·문제 확인",study.make_message(self.schedule,self.state,D("2027-01-28"),EXAM))
+
+    def test_financial_best_only(self):
+        for day,row in self.schedule.items():
+            if row["subject"] != "재무회계":
+                continue
+            self.assertIn("정윤돈 키핸드북",row["tasks"][0])
+            self.assertTrue(row["tasks"][1].startswith(f"김재호 기출BEST ({row['minutes'][1]}분)"))
+            self.assertNotIn("재무회계연습",row["detail"])
+
     def test_bom_and_multiline(self):
         with tempfile.TemporaryDirectory() as temp:
             p=Path(temp)/"schedule.csv"
