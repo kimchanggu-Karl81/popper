@@ -1,4 +1,4 @@
-"""Tax study v8: CSV plan, detailed progress and bounded catch-up. Stdlib only."""
+"""Tax study v9: CSV plan, detailed progress and bounded catch-up. Stdlib only."""
 import argparse
 import csv
 import datetime as dt
@@ -23,7 +23,7 @@ def load_schedule(path=ROOT / "schedule.csv"):
     with Path(path).open(encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f, strict=True)
         if reader.fieldnames != HEADERS:
-            raise ValueError("schedule.csv: invalid v8 header")
+            raise ValueError("schedule.csv: invalid schedule header")
         for row in reader:
             if None in row or any(v is None for v in row.values()):
                 raise ValueError(f"schedule.csv: invalid column count at line {reader.line_num}")
@@ -41,8 +41,12 @@ def load_schedule(path=ROOT / "schedule.csv"):
                     or len(minutes) != 3 or min(minutes) <= 0 or sum(minutes) + reserve != hours * 60
                     or len(lines) != 4):
                 raise ValueError(f"schedule.csv: invalid task times or phase for {day}")
-            if subject == "세법학개론" and not all(x in detail for x in ("세법엔딩", "김영서 기출테마")):
-                raise ValueError(f"schedule.csv: missing linked tax study for {day}")
+            # Textbook names and chapter mappings belong exclusively to the CSV.
+            # Enforce a meaningful task label, the planned minutes, and task content.
+            for i, (line, expected) in enumerate(zip(lines[1:], minutes), 1):
+                match = re.fullmatch(r"\S.*?\s*\((\d+)분\)(?:\s*:\s*\S.*)?", line.strip())
+                if not match or int(match[1]) != expected:
+                    raise ValueError(f"schedule.csv: invalid task {i} description/minutes for {day}")
             schedule[day] = dict(hours=hours, subject=subject, detail=detail, phase=phase,
                                  reserve=reserve, minutes=minutes, tasks=lines[1:])
     dates = sorted(schedule)
@@ -244,7 +248,7 @@ def record_text(text, schedule, state, today, sent_day=None):
         return f"✅ {key} 보충 완료 {mins}/{limit}분 기록 (누적값, 재입력 가능)"
     # Optional constrained, human-readable Korean syntax; ambiguous text is rejected.
     if len(tokens) > 2 and tokens[2] == "실제":
-        natural = re.fullmatch(r"실제 (?:(\d+)시간(?: (\d+)분)?|(\d+)분),\s*이론 (완료|부분|미완료),\s*계산 (완료|부분|미완료),\s*오답 (완료|부분|미완료)(?:,\s*(\d+)문제 중 (\d+)문제(?:,\s*정답 (\d+)개)?)?", " ".join(tokens[2:]))
+        natural = re.fullmatch(r"실제 (?:(\d+)시간(?: (\d+)분)?|(\d+)분),\s*이론 (완료|부분|미완료),\s*(?:계산|객관식|문제풀이) (완료|부분|미완료),\s*오답 (완료|부분|미완료)(?:,\s*(\d+)문제 중 (\d+)문제(?:,\s*정답 (\d+)개)?)?", " ".join(tokens[2:]))
         if not natural:
             return "⚠️ 상세 입력 형식을 확인하세요.\n" + help_text()
         h,m,only,one,two,three,target,solved,correct = natural.groups()
@@ -396,7 +400,7 @@ def make_message(schedule, state, day, exam, test=False, allocation=None):
               f"🛡 {'최종 복습 전용 · 신규 학습 금지' if row['phase']=='최종복습' else '정규학습 · 4월 9일 마감' if exam==dt.date(2027,4,24) else '정규학습 · 시험 2주 전 마감'}",
               sep, f"📚 오늘의 집중 과목 : {row['subject']}",
               f"⏰ 목표 {row['hours']}시간 ｜ 19:00 알림", sep, ""]
-    labels = ("📘 STEP 1. 핵심이론", "🧮 STEP 2. 기출계산", "📝 STEP 3. 오답정리")
+    labels = ("📘 STEP 1. 핵심이론", "🧮 STEP 2. 객관식·계산", "📝 STEP 3. 오답정리")
     for label, task in zip(labels, row["tasks"]):
         lines += [label, task, ""]
     if row["reserve"]:
