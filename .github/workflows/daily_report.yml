@@ -3,7 +3,9 @@ name: Daily Market & Treasury Report
 
 on:
   schedule:
-    - cron: '37 22 * * *' # 한국시간 오전 7시 37분
+    - cron: '5 16 * * 1-5'
+      timezone: 'America/New_York'
+
   workflow_dispatch:
 
 jobs:
