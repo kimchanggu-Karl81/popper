@@ -37,4 +37,4 @@ def load_schedule(path=ROOT / "schedule.csv"):
             phase = row["단계"]
             if day in schedule or row["요일"] != WEEKDAYS[day.weekday()] or hours != HOURS[day.weekday()] or subject != SUBJECTS[day.weekday()]:
                 raise ValueError(f"schedule.csv: invalid date, weekday, hours or subject for {day}")
-            if (phase not in ("정규", "최종복습") or reserve != (30 if phase == "정규" else 0)
+            invalid_phase = phase not in ("정규", "최종복습")
