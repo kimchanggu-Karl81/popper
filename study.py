@@ -1,4 +1,4 @@
-"""Tax study v14: CSV plan, detailed progress and bounded catch-up. Stdlib only."""
+"""Tax study v16: CSV plan, detailed progress and bounded catch-up. Stdlib only."""
 import argparse
 import csv
 import datetime as dt
@@ -15,6 +15,25 @@ WEEKDAYS = "월화수목금토일"
 SUBJECTS = ("세법학개론", "재무회계", "세법학개론", "원가관리회계",
             "세법학개론", "세법학개론", "재정학")
 HOURS = (3, 3, 3, 3, 3, 4, 3)
+REVIEW_SUBJECT = "전과목(상법 제외)"
+REVIEW_SUBJECTS = ("세법학개론", "재무회계", "원가관리회계", "재정학")
+INTENSIVE_START = dt.date(2027, 4, 10)
+FINAL_START = dt.date(2027, 4, 22)
+FINAL_END = dt.date(2027, 4, 23)
+
+
+def review_parts(task):
+    """Parse a stage into four subject blocks; keep CSV as the only topic source."""
+    body = task.split(": ", 1)[1]
+    result = {}
+    for part in body.split(" ｜ "):
+        m = re.fullmatch(r"(세법학개론|재무회계|원가관리회계|재정학) ([1-9]\d*)분: (\S.*)", part)
+        if not m or m[1] in result:
+            raise ValueError("Invalid review subject block")
+        result[m[1]] = (int(m[2]), m[3])
+    if tuple(result) != REVIEW_SUBJECTS:
+        raise ValueError("Review stage must cover all four subjects in order")
+    return result
 STATUS = {"완료": "done", "부분": "partial", "미완료": "missed"}
 
 
@@ -35,9 +54,12 @@ def load_schedule(path=ROOT / "schedule.csv"):
             reserve = int(row["보충분"])
             minutes = tuple(map(int, row["단계별분"].split("/")))
             phase = row["단계"]
-            if day in schedule or row["요일"] != WEEKDAYS[day.weekday()] or hours != HOURS[day.weekday()] or subject != SUBJECTS[day.weekday()]:
+            expected_phase = "정규" if day < INTENSIVE_START else "집중복습" if day < FINAL_START else "최종복습"
+            expected_hours = HOURS[day.weekday()] if day < INTENSIVE_START else 4 if day < FINAL_START else 3 if day == FINAL_START else 2
+            expected_subject = SUBJECTS[day.weekday()] if day < INTENSIVE_START else REVIEW_SUBJECT
+            if day in schedule or row["요일"] != WEEKDAYS[day.weekday()] or hours != expected_hours or subject != expected_subject:
                 raise ValueError(f"schedule.csv: invalid date, weekday, hours or subject for {day}")
-            invalid_phase = phase not in ("정규", "최종복습")
+            invalid_phase = phase != expected_phase
             invalid_reserve = reserve != (30 if phase == "정규" else 0)
             invalid_minutes = len(minutes) != 3 or min(minutes) <= 0 or sum(minutes) + reserve != hours * 60
             invalid_lines = len(lines) != 4
@@ -49,14 +71,26 @@ def load_schedule(path=ROOT / "schedule.csv"):
                 match = re.fullmatch(r"\S.*?\s*\((\d+)분\)(?:\s*:\s*\S.*)?", line.strip())
                 if not match or int(match[1]) != expected:
                     raise ValueError(f"schedule.csv: invalid task {i} description/minutes for {day}")
+            subject_minutes = {}
+            if phase != "정규":
+                subject_minutes = dict.fromkeys(REVIEW_SUBJECTS, 0)
+                for task, expected in zip(lines[1:], minutes):
+                    parts = review_parts(task)
+                    if sum(m for m, _ in parts.values()) != expected:
+                        raise ValueError(f"schedule.csv: review stage time mismatch for {day}")
+                    for sub, (mins, _) in parts.items():
+                        subject_minutes[sub] += mins
+                expected_split = (90,60,45,45) if phase == "집중복습" else (60,45,40,35) if day == FINAL_START else (45,30,25,20)
+                if tuple(subject_minutes.values()) != expected_split:
+                    raise ValueError(f"schedule.csv: review subject time mismatch for {day}")
             schedule[day] = dict(hours=hours, subject=subject, detail=detail, phase=phase,
-                                 reserve=reserve, minutes=minutes, tasks=lines[1:])
+                                 reserve=reserve, minutes=minutes, tasks=lines[1:], subject_minutes=subject_minutes)
     dates = sorted(schedule)
     if not dates or dates != [dates[0] + dt.timedelta(days=i) for i in range(len(dates))]:
         raise ValueError("schedule.csv: dates missing or not consecutive")
     # The final 14 days are protected and must remain the last 14 rows.
-    if len(dates) <= 14 or any(schedule[d]["phase"] != ("최종복습" if d >= dates[-14] else "정규") for d in dates):
-        raise ValueError("schedule.csv: must end with exactly 14 protected review days")
+    if len(dates) <= 14 or dates[-14] != INTENSIVE_START or dates[-2] != FINAL_START or dates[-1] != FINAL_END:
+        raise ValueError("schedule.csv: must end with 12 intensive review days and 2 final review days")
     return dict(sorted(schedule.items()))
 
 
@@ -302,7 +336,7 @@ def wrong_query(cmd, tokens, schedule, state, today):
         subject = "세법학개론" if args[0] == "세법" else args[0]
         args = args[1:]
     elif cmd == "오답복습" and today in schedule:
-        subject = schedule[today]["subject"]
+        subject = schedule[today]["subject"] if schedule[today]["subject"] != REVIEW_SUBJECT else None
     if args:
         if len(args) != 1 or not re.fullmatch(r"[1-9]\d{0,5}", args[0]):
             return "⚠️ 과목명 또는 페이지 번호를 확인하세요.\n" + WRONG_HELP
@@ -342,7 +376,7 @@ def wrong_command(text, cmd, schedule, state, today, sent_day):
         if day not in schedule or day > today:
             return "⚠️ 일정에 없는 날짜 또는 미래 날짜는 기록할 수 없습니다."
         book = BOOK_ALIASES.get(parts[1],parts[1])
-        if book not in BOOKS or BOOKS[book] != schedule[day]["subject"]:
+        if book not in BOOKS or (schedule[day]["subject"] != REVIEW_SUBJECT and BOOKS[book] != schedule[day]["subject"]):
             return "⚠️ 해당 학습일의 과목과 교재가 일치하지 않습니다.\n" + WRONG_HELP
         chapter = normalize_chapter(parts[2])
         if book=="객관식세법1" and not re.fullmatch(r"(부가가치세법|법인세법|소득세법) CH \d{2}",chapter):
@@ -396,6 +430,20 @@ def wrong_command(text, cmd, schedule, state, today, sent_day):
 
 
 def wrong_review_lines(row,state,day,allocation):
+    if row["subject"] == REVIEW_SUBJECT:
+        lines = ["", "📕 전과목 누적 오답 우선순위 (기존 복습시간 내에서만)"]
+        any_items = False
+        for sub in REVIEW_SUBJECTS:
+            items = notes_sorted(state, day-dt.timedelta(days=1), sub, active_only=True)
+            if items:
+                any_items = True
+                limit = 2 if row["phase"] == "집중복습" else 1
+                lines.append(f"{sub} · 미극복 {len(items)}문제")
+                lines.extend(note_line(item) for item in items[:limit])
+        if not any_items:
+            return []
+        lines.append("추가 확인: 오답복습 [과목] / 재풀이 후 오답재풀이 명령")
+        return lines
     if lecture_day(row) and len(lecture_completed(state, day-dt.timedelta(days=1))) < state.get("lecture_total", 120):
         return []  # During the lecture phase, register mistakes; full review starts in March.
     items = notes_sorted(state,day-dt.timedelta(days=1),row["subject"],active_only=True)
@@ -575,6 +623,8 @@ def record_text(text, schedule, state, today, sent_day=None):
         return "⚠️ 일정에 없는 날짜 또는 미래 날짜는 기록할 수 없습니다."
     key = day_key(day)
     if cmd in ("보충", "catchup"):
+        if schedule[day]["phase"] != "정규":
+            return "⚠️ 집중·최종 복습기간에는 보충과제를 배정하지 않습니다."
         try:
             if len(tokens) != 3:
                 raise ValueError()
@@ -634,7 +684,7 @@ def record_text(text, schedule, state, today, sent_day=None):
     rem = sum(remaining_base(schedule, state, day))
     lecture_hint = "\n🎬 강의 회차는 별도 강의 명령으로 입력하세요. 강의 미완료는 회차 계획으로만 이월됩니다." if lecture_day(schedule[day]) else ""
     return (f"✅ {key} 상세 학습 기록 완료\n⏱ 실제 {actual}분 / 미완료 추정 {rem}분\n"
-            + ("같은 과목의 정규학습 보충시간에 자동 배정됩니다." if schedule[day]["phase"] == "정규" else "최종 복습 기록은 별도 관리하며 자동 이월하지 않습니다.") + lecture_hint)
+            + ("같은 과목의 정규학습 보충시간에 자동 배정됩니다." if schedule[day]["phase"] == "정규" else "집중·최종 복습 기록은 별도 관리하며 자동 이월하지 않습니다.") + lecture_hint)
 
 
 def record_batch(text, schedule, state, today, sent_day=None):
@@ -663,6 +713,7 @@ def help_text():
             "보충 2027-01-20 30분 (그날 배정된 보충과제 누적 완료 분)\n"
             "현황 (누적 진도 및 취약 과목)\n"
             "같은 날짜를 다시 기록하면 수정됩니다. 실제시간에는 보충시간도 포함하세요.\n"
+            "4/10~4/23 전과목 복습일: 1=전체 핵심 리콜, 2=전체 기존 오답 확인·재풀이, 3=전체 취약점 압축 복습. 실제시간은 네 과목 합계로 하루 한 번 기록. 오답은 교재별로 입력.\n"
             "V15 일괄 입력: 기록·강의·오답·보충 명령을 한 줄씩 작성하고 한 메시지로 전송할 수 있습니다. 각 줄은 독립 처리됩니다.\n\n"
             + WRONG_HELP + "\n\n" + LECTURE_HELP)
 
@@ -678,6 +729,10 @@ def status_text(schedule, state, today):
              f"실제 누적 {s['actual']}분 ({s['actual_days']}일 입력)",
              f"정규 미완료 추정 {sum(x['minutes'] for x in pending)}분",
              f"정규 완료 {core['done']} / {core['planned']}분 (경과일 기준)"]
+    for phase in ("집중복습", "최종복습"):
+        review = stats(schedule, state, through=today, phase=phase)
+        if review["planned"]:
+            lines.append(f"{phase} 완료 추정 {review['done']}/{review['planned']}분 · 실제 {review['actual']}분")
     if s["solved_with_score"]:
         lines.append(f"기록된 문제 정답률 {s['correct']/s['solved_with_score']:.1%}")
     notes = notes_sorted(state,today)
@@ -773,14 +828,35 @@ def make_message(schedule, state, day, exam, test=False, allocation=None):
     bar = "█" * min(10, int(rate*10)) + "░" * (10-min(10, int(rate*10)))
     sep = "━━━━━━━━━━━━━━━━━"
     lines = ["🧪 테스트 알림 (학습기록 미반영)", ""] if test else []
+    phase_title = {"정규":"정규학습 · 4월 9일 마감", "집중복습":"전과목 집중복습 · 신규 학습 금지", "최종복습":"최종 복습 전용 · 신규 학습 금지"}[row["phase"]]
     lines += ["🎯 2027 세무사 합격 프로젝트", "",
               f"📅 {day.year}년 {day.month}월 {day.day}일 ({WEEKDAYS[day.weekday()]})",
               f"🔥 DAY {list(schedule).index(day)+1}/{len(schedule)} ｜ 시험 D-{(exam-day).days}",
-              f"🛡 {'최종 복습 전용 · 신규 학습 금지' if row['phase']=='최종복습' else '정규학습 · 4월 9일 마감' if exam==dt.date(2027,4,24) else '정규학습 · 시험 2주 전 마감'}",
+              f"🛡 {phase_title}",
               sep, f"📚 오늘의 집중 과목 : {row['subject']}",
               f"⏰ 목표 {row['hours']}시간 ｜ 19:00 알림", sep, ""]
     labels = ("📘 STEP 1. 핵심이론", "🧮 STEP 2. 객관식·계산", "📝 STEP 3. 오답정리")
-    if lecture_day(row):
+    if row["subject"] == REVIEW_SUBJECT:
+        stage_labels = ("핵심 리콜", "기존 오답 재풀이" if row["phase"] == "집중복습" else "표시 오답 확인", "압축 복습")
+        blocks = [review_parts(task) for task in row["tasks"]]
+        for sub, icon in zip(REVIEW_SUBJECTS, ("🟥", "🟦", "🟩", "🟪")):
+            lines.append(f"{icon} {sub} | {row['subject_minutes'][sub]}분")
+            if sub == "원가관리회계":
+                m1, detail = blocks[0][sub]
+                m2, _ = blocks[1][sub]
+                m3, detail3 = blocks[2][sub]
+                lines.append(f"• 챕터 통합 복습 {m1+m2}분: {detail} · 해당 챕터 기존 오답 {'재풀이' if row['phase']=='집중복습' else '확인'}")
+                lines.append(f"• 압축 복습 {m3}분: {detail3}")
+            else:
+                for i, block in enumerate(blocks):
+                    mins, detail = block[sub]
+                    lines.append(f"• {stage_labels[i]} {mins}분: {detail}")
+            lines.append("")
+        lines += ["기존 문제·표시·오답만 확인. 원가관리회계는 챕터 단위 통합 복습.",
+                  "신규 강의·신규 문제 및 보충과제 자동 이월 금지.",
+                  "STEP 1=전과목 핵심 리콜, STEP 2=전과목 기존 오답 확인·재풀이, STEP 3=전과목 압축 복습.",
+                  "실제시간은 네 과목 합계로 한 번 기록하고 오답은 교재별로 기록하세요.",""]
+    elif lecture_day(row):
         before = day - dt.timedelta(days=1)
         total = state.get("lecture_total", 120)
         plan, short = lecture_projection(schedule, state, day, before)
@@ -843,6 +919,10 @@ def make_message(schedule, state, day, exam, test=False, allocation=None):
     unreported = sum(record_for(schedule, state, d) is None for d in schedule if d < day)
     if unreported:
         lines.append(f"📌 이전 학습일 미기록 {unreported}일: 기록 필요")
+    if row["subject"] == REVIEW_SUBJECT:
+        review = stats(schedule, state, through=day, phase=row["phase"])
+        lines += ["", f"📊 {row['phase']} 진행률 (경과일 필수과제 기준)",
+                  f"완료 추정 {review['done']}/{review['planned']}분 · 실제 {review['actual']}분"]
     lines += ["", sep, "📊 정규 필수과제 진행률", f"{bar} {rate:.1%}",
               f"완료 추정 {core['done']}/{core['planned']}분",
               f"⏱ 전체 실제 학습 {s['actual']}분 ({s['actual_days']}일 기록)"]
@@ -871,7 +951,7 @@ def make_message(schedule, state, day, exam, test=False, allocation=None):
                       f"완료 {ps['full']}일 · 부분 {ps['partial']}일 · 실제 {ps['actual']}분"]
             if ps["solved_with_score"]:
                 lines.append(f"기록된 정답률 {ps['correct']/ps['solved_with_score']:.1%}")
-    lines += ["", sep, "💪 하루 한 과목, 오늘의 목표를 완수하세요!", "",
+    lines += ["", sep, "💪 전과목 핵심을 빠짐없이 점검하세요!" if row["subject"] == REVIEW_SUBJECT else "💪 하루 한 과목, 오늘의 목표를 완수하세요!", "",
               "📝 상세 입력: 기록 날짜 실제분 1완료 2부분 3미완료 4/6 정답3"]
     message = "\n".join(lines)
     if review_lines:
@@ -903,7 +983,7 @@ def run(args, today=None, root=ROOT, api=None):
         if len(slots) != 28 or expected != 121 or max(slots) != dt.date(2027,2,27):
             raise ValueError("Lecture baseline must be 120 episodes across 28 slots to Feb 27")
         print(f"CSV OK: {len(schedule)} days, {sum(r['hours'] for r in schedule.values())} hours; "
-              f"core ends {exam-dt.timedelta(days=15)}, final review {exam-dt.timedelta(days=14)} to {last}")
+              f"core ends {exam-dt.timedelta(days=15)}, intensive review {INTENSIVE_START} to {FINAL_START-dt.timedelta(days=1)}, final review {FINAL_START} to {last}")
         return
     today = today or dt.datetime.now(KST).date()
     if args.test:
