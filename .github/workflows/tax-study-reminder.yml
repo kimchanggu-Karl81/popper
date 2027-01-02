@@ -2,7 +2,7 @@ name: Tax Study Reminder
 
 on:
   schedule:
-    - cron: '0 10 * * *'  # 19:00 KST
+    - cron: '0 9 * * *'  # 18:00 KST
     - cron: '15 16 * * *' # 01:15 KST
   workflow_dispatch:
     inputs:
