@@ -14,7 +14,7 @@ import study
 
 D = dt.date.fromisoformat
 EXAM = D("2027-04-24")
-START = D("2027-01-11")
+START = D("2027-01-04")
 END = D("2027-04-23")
 FIRST_REVIEW = D("2027-04-10")
 
@@ -34,13 +34,13 @@ class TaxStudyTests(unittest.TestCase):
 
     def test_totals_and_cutoff(self):
         s = self.schedule
-        self.assertEqual((min(s),max(s),len(s)), (START,END,103))
-        self.assertEqual(sum(r["hours"] for r in s.values()),332)
+        self.assertEqual((min(s),max(s),len(s)), (START,END,110))
+        self.assertEqual(sum(r["hours"] for r in s.values()),337)
         core=[r for r in s.values() if r["phase"]=="정규"]
         intensive=[r for r in s.values() if r["phase"]=="집중복습"]
         review=[r for r in s.values() if r["phase"]=="최종복습"]
-        self.assertEqual((len(core),sum(r["hours"] for r in core),sum(r["reserve"] for r in core)),(89,279,2670))
-        self.assertEqual((len(intensive),sum(r["hours"] for r in intensive),sum(r["reserve"] for r in intensive)),(12,48,0))
+        self.assertEqual((len(core),sum(r["hours"] for r in core),sum(r["reserve"] for r in core)),(96,288,2550))
+        self.assertEqual((len(intensive),sum(r["hours"] for r in intensive),sum(r["reserve"] for r in intensive)),(12,44,0))
         self.assertEqual((len(review),sum(r["hours"] for r in review),sum(r["reserve"] for r in review)),(2,5,0))
         self.assertEqual(max(d for d,r in s.items() if r["phase"]=="정규"),D("2027-04-09"))
         self.assertEqual(min(d for d,r in s.items() if r["phase"]=="집중복습"),FIRST_REVIEW)
@@ -50,10 +50,10 @@ class TaxStudyTests(unittest.TestCase):
             if row["phase"] == "정규":
                 counts[row["subject"]]=counts.get(row["subject"],0)+row["hours"]
             self.assertEqual(sum(row["minutes"])+row["reserve"],row["hours"]*60)
-        self.assertEqual(counts,{"세법학개론":165,"재무회계":39,"원가관리회계":39,"재정학":36})
-        self.assertEqual(sum(sum(r["minutes"]) for r in core),(279*60-2670))
+        self.assertEqual(counts,{"세법학개론":160,"재무회계":42,"원가관리회계":42,"재정학":16,"재정학·상법":28})
+        self.assertEqual(sum(sum(r["minutes"]) for r in core),(288*60-2550))
         self.assertIn("제 001~004강",s[START]["detail"])
-        self.assertIn("최종 진단",s[D("2027-04-09")]["detail"])
+        self.assertEqual(s[D("2027-04-09")]["subject"],"재정학·상법")
 
     def test_lecture_sequence_and_march_review(self):
         import re
@@ -67,10 +67,10 @@ class TaxStudyTests(unittest.TestCase):
                 lectures.extend(range(int(m[1]),int(m[2])+1))
                 self.assertIn("강의 수강",study.make_message(self.schedule,self.state,day,EXAM))
         self.assertEqual(lectures,list(range(1,121)))
-        self.assertEqual(len(days),28)
+        self.assertEqual(len(days),32)
         self.assertEqual(days[-1],D("2027-02-27"))
         study.record_text("오답 오늘 | 객관식세법1 | 부가가치세법 CH 02 | 7",self.schedule,self.state,START)
-        self.assertNotIn("오늘의 누적 오답 복습",study.make_message(self.schedule,self.state,D("2027-01-13"),EXAM))
+        self.assertNotIn("오늘의 누적 오답 복습",study.make_message(self.schedule,self.state,D("2027-01-06"),EXAM))
         self.assertIn("오늘의 누적 오답 복습",study.make_message(self.schedule,self.state,D("2027-03-01"),EXAM))
         self.assertFalse(study.lecture_day(self.schedule[D("2027-03-01")]))
 
@@ -233,7 +233,7 @@ class TaxStudyTests(unittest.TestCase):
         self.assertIn("최종 복습 전용",study.make_message(self.schedule,self.state,D("2027-04-22"),EXAM))
 
     def test_detailed_record(self):
-        reply=study.record_text("기록 2027-01-11 140분 1완료 2부분 3미완료 4/6 정답3",self.schedule,self.state,START)
+        reply=study.record_text("기록 2027-01-04 140분 1완료 2부분 3미완료 4/6 정답3",self.schedule,self.state,START)
         self.assertIn("완료",reply)
         self.assertEqual(self.state["days"][str(START)],"partial")
         r=self.state["records"][str(START)]
@@ -243,25 +243,25 @@ class TaxStudyTests(unittest.TestCase):
 
     def test_structured_korean_and_sent_date(self):
         reply=study.record_text("기록 오늘 실제 2시간 20분, 이론 완료, 계산 부분, 오답 미완료, 6문제 중 4문제, 정답 3개",
-                                self.schedule,self.state,D("2027-01-12"),sent_day=START)
-        self.assertIn("2027-01-11",reply)
+                                self.schedule,self.state,D("2027-01-05"),sent_day=START)
+        self.assertIn("2027-01-04",reply)
         self.assertEqual(self.state["records"][str(START)]["actual"],140)
         self.assertEqual(self.state["records"][str(START)]["solved"],4)
-        self.assertNotIn("2027-01-12",self.state["records"])
+        self.assertNotIn("2027-01-05",self.state["records"])
 
     def test_bad_or_future_input_unchanged(self):
         snapshot=json.dumps(self.state)
-        for line in ["기록 2027-01-11 140분 1완료 2부분 3미완료 7/6 정답3",
-                     "기록 2027-01-12 140분 1완료 2부분 3미완료",
-                     "기록 2027-01-11 -1분 1완료 2완료 3완료",
-                     "기록 2027-01-11 90분 1완료 2완료 3완료 4/6"]:
+        for line in ["기록 2027-01-04 140분 1완료 2부분 3미완료 7/6 정답3",
+                     "기록 2027-01-05 140분 1완료 2부분 3미완료",
+                     "기록 2027-01-04 -1분 1완료 2완료 3완료",
+                     "기록 2027-01-04 90분 1완료 2완료 3완료 4/6"]:
             self.assertTrue(study.record_text(line,self.schedule,self.state,START).startswith("⚠️"))
             self.assertEqual(json.dumps(self.state),snapshot)
 
     def test_same_subject_fifo_and_correction(self):
-        first=D("2027-01-12")
+        first=D("2027-01-05")
         study.record_text("기록 오늘 140분 1미완료 2부분 3미완료 4/6 정답3",self.schedule,self.state,first)
-        self.assertEqual(study.allocation_for(self.schedule,self.state,D("2027-01-13")),[])
+        self.assertEqual(study.allocation_for(self.schedule,self.state,D("2027-01-06")),[])
         d=D("2027-01-19")
         a=study.allocation_for(self.schedule,self.state,d)
         self.assertEqual([i["minutes"] for i in a],[30])
@@ -275,10 +275,10 @@ class TaxStudyTests(unittest.TestCase):
         self.assertEqual(study.credited_minutes(self.state)[(str(first),0)],10)
 
     def test_lecture_adjustment_and_other_subjects(self):
-        next_day=D("2027-01-13")
+        next_day=D("2027-01-06")
         self.assertIn("6~8강 (3강)",study.record_text("강의 오늘 | 1~5",self.schedule,self.state,START))
         self.assertIn("6~8강 (3강)",study.make_message(self.schedule,self.state,next_day,EXAM))
-        self.assertNotIn("STEP 1. 강의 수강",study.make_message(self.schedule,self.state,D("2027-01-12"),EXAM))
+        self.assertNotIn("STEP 1. 강의 수강",study.make_message(self.schedule,self.state,D("2027-01-05"),EXAM))
         self.assertIn("4~8강 (5강)",study.record_text("강의 오늘 | 1~3",self.schedule,self.state,START))
         self.assertIn("4~8강 (5강)",study.make_message(self.schedule,self.state,next_day,EXAM))
         study.record_text("기록 오늘 140분 1부분 2완료 3완료",self.schedule,self.state,START)
@@ -286,15 +286,15 @@ class TaxStudyTests(unittest.TestCase):
         self.assertEqual(study.lecture_completed(self.state,START),{1,2,3})
 
     def test_lecture_dedup_correction_gaps_and_validation(self):
-        second=D("2027-01-13")
+        second=D("2027-01-06")
         study.record_text("강의 오늘 | 1~3,5",self.schedule,self.state,START)
         study.record_text("강의 오늘 | 1~3,5",self.schedule,self.state,START)
         study.record_text("강의 오늘 | 3,6~8",self.schedule,self.state,second)
         self.assertEqual(study.lecture_completed(self.state,second),{1,2,3,5,6,7,8})
-        plan,_=study.lecture_projection(self.schedule,self.state,D("2027-01-15"),second)
-        self.assertEqual(plan[D("2027-01-15")][0],4)
+        plan,_=study.lecture_projection(self.schedule,self.state,D("2027-01-08"),second)
+        self.assertEqual(plan[D("2027-01-08")][0],4)
         snapshot=json.dumps(self.state)
-        for cmd in ("강의 오늘 | 121","강의 오늘 | 9~2","강의 2027-01-12 | 4","강의 2027-01-15 | 9","강의총수 7"):
+        for cmd in ("강의 오늘 | 121","강의 오늘 | 9~2","강의 2027-01-05 | 4","강의 2027-01-08 | 9","강의총수 7"):
             self.assertIn("⚠️",study.record_text(cmd,self.schedule,self.state,second))
             self.assertEqual(json.dumps(self.state),snapshot)
         study.record_text("강의 오늘 | 0",self.schedule,self.state,second)
@@ -304,7 +304,7 @@ class TaxStudyTests(unittest.TestCase):
     def test_lecture_early_completion_and_deadline(self):
         study.record_text("강의총수 5",self.schedule,self.state,START)
         study.record_text("강의 오늘 | 1~5",self.schedule,self.state,START)
-        msg=study.make_message(self.schedule,self.state,D("2027-01-13"),EXAM)
+        msg=study.make_message(self.schedule,self.state,D("2027-01-06"),EXAM)
         self.assertIn("세법 복습 전용",msg)
         self.assertNotIn("STEP 1. 강의 수강",msg)
         self.assertIn("전체 강의 수 200강",study.record_text("강의총수 200",self.schedule,self.state,START))
@@ -320,13 +320,13 @@ class TaxStudyTests(unittest.TestCase):
             p=root/"progress.json"
             study.save_state(p,{"offset":0,"days":{"2026-12-20":"done"},"other":"keep"})
             calls=[]
-            stamp=int(dt.datetime(2027,1,11,21,tzinfo=study.KST).timestamp())
+            stamp=int(dt.datetime(2027,1,4,21,tzinfo=study.KST).timestamp())
             def mock(method,**data):
                 calls.append((method,data))
                 if method=="getUpdates":
                     return [{"update_id":0,"message":{"chat":{"id":"mock"},"date":stamp,"text":"강의 오늘 | 1~5"}}]
                 return {}
-            study.run(args(collect=True),D("2027-01-12"),root,mock)
+            study.run(args(collect=True),D("2027-01-05"),root,mock)
             saved=study.load_state(p)
             self.assertEqual(saved["lecture_log"],{str(START):[1,2,3,4,5]})
             self.assertEqual(saved["other"],"keep")
@@ -341,12 +341,12 @@ class TaxStudyTests(unittest.TestCase):
         self.assertIn("보충시간 부족",message)
 
     def test_unreported_not_inferred_as_missed(self):
-        self.assertEqual(study.pending_tasks(self.schedule,self.state,D("2027-01-13")),[])
-        self.assertIn("미기록 2일",study.make_message(self.schedule,self.state,D("2027-01-13"),EXAM))
+        self.assertEqual(study.pending_tasks(self.schedule,self.state,D("2027-01-06")),[])
+        self.assertIn("미기록 2일",study.make_message(self.schedule,self.state,D("2027-01-06"),EXAM))
 
     def test_weak_topic(self):
-        study.record_text("기록 2027-01-11 140분 1완료 2부분 3미완료 4/6 정답2",self.schedule,self.state,START)
-        self.assertEqual(study.weak_topics(self.schedule,self.state,D("2027-01-12"))[0][2:],(2,4))
+        study.record_text("기록 2027-01-04 140분 1완료 2부분 3미완료 4/6 정답2",self.schedule,self.state,START)
+        self.assertEqual(study.weak_topics(self.schedule,self.state,D("2027-01-05"))[0][2:],(2,4))
 
     def test_test_before_start_and_whitespace_no_state_change(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -358,9 +358,9 @@ class TaxStudyTests(unittest.TestCase):
             def mock(method,**data):
                 calls.append((method,data));return {}
             with contextlib.redirect_stdout(io.StringIO()):
-                study.run(args(test=True,test_date=" 2027-01-11 "),D("2026-12-25"),root,mock)
+                study.run(args(test=True,test_date=" 2027-01-04 "),D("2026-12-25"),root,mock)
             self.assertEqual([c[0] for c in calls],["sendMessage"])
-            self.assertIn("2027년 1월 11일",calls[0][1]["text"])
+            self.assertIn("2027년 1월 4일",calls[0][1]["text"])
             self.assertNotIn("reply_markup",calls[0][1])
             self.assertEqual(p.read_bytes(),original)
 
@@ -370,9 +370,9 @@ class TaxStudyTests(unittest.TestCase):
             p=root/"progress.json"
             study.save_state(p,{"offset":5,"days":{"2026-12-20":"done"},"other":"retained"})
             updates=[
-                {"update_id":5,"message":{"chat":{"id":"other"},"text":"기록 2027-01-11 1분 1미완료 2미완료 3미완료"}},
-                {"update_id":6,"message":{"chat":{"id":"mock"},"text":"기록 2027-01-11 140분 1완료 2부분 3미완료 4/6 정답3"}},
-                {"update_id":7,"callback_query":{"id":"x","message":{"chat":{"id":"mock"}},"data":"study:2027-01-11:done"}},
+                {"update_id":5,"message":{"chat":{"id":"other"},"text":"기록 2027-01-04 1분 1미완료 2미완료 3미완료"}},
+                {"update_id":6,"message":{"chat":{"id":"mock"},"text":"기록 2027-01-04 140분 1완료 2부분 3미완료 4/6 정답3"}},
+                {"update_id":7,"callback_query":{"id":"x","message":{"chat":{"id":"mock"}},"data":"study:2027-01-04:done"}},
             ]
             def mock(method,**data):
                 return updates if method=="getUpdates" else {}
@@ -380,7 +380,7 @@ class TaxStudyTests(unittest.TestCase):
                 study.run(args(collect=True),START,root,mock)
             updated=study.load_state(p)
             self.assertEqual(updated["offset"],8)
-            self.assertEqual(updated["days"],{"2026-12-20":"done","2027-01-11":"partial"})
+            self.assertEqual(updated["days"],{"2026-12-20":"done","2027-01-04":"partial"})
             self.assertEqual(updated["other"],"retained")
             self.assertEqual(updated["records"][str(START)]["actual"],140)
 
@@ -391,7 +391,7 @@ class TaxStudyTests(unittest.TestCase):
             def mock(method,**data):
                 calls.append((method,data))
                 if method=="getUpdates":
-                    return [{"update_id":0,"callback_query":{"id":"x","message":{"chat":{"id":"mock"}},"data":"study:2027-01-11:done"}}]
+                    return [{"update_id":0,"callback_query":{"id":"x","message":{"chat":{"id":"mock"}},"data":"study:2027-01-04:done"}}]
                 return {}
             with contextlib.redirect_stdout(io.StringIO()):
                 study.run(args(),D("2026-12-25"),root,mock)
@@ -408,26 +408,31 @@ class TaxStudyTests(unittest.TestCase):
                 study.run(args(validate=True))
 
 
-    def test_v16_review_every_subject_every_day(self):
-        totals = dict.fromkeys(study.REVIEW_SUBJECTS, 0)
+    def test_v17_review_and_sunday_exception(self):
+        totals = dict.fromkeys(study.ALL_SUBJECTS, 0)
         for d,r in self.schedule.items():
             if d < FIRST_REVIEW:
                 continue
-            self.assertEqual(r["subject"],study.REVIEW_SUBJECT)
             self.assertEqual(r["reserve"],0)
-            self.assertEqual(tuple(r["subject_minutes"]),study.REVIEW_SUBJECTS)
+            if d.weekday()==6:
+                self.assertEqual(r["subject_minutes"],{"재정학":60,"상법":60})
+            elif d.weekday()==4:
+                self.assertEqual(tuple(r["subject_minutes"]),study.ALL_SUBJECTS)
+            else:
+                self.assertEqual(tuple(r["subject_minutes"]),study.REVIEW_SUBJECTS)
             self.assertEqual(sum(r["subject_minutes"].values()),r["hours"]*60)
             self.assertEqual(study.allocation_for(self.schedule,self.state,d),[])
             msg=study.make_message(self.schedule,self.state,d,EXAM)
             for sub,mins in r["subject_minutes"].items():
                 self.assertIn(f"{sub} | {mins}분",msg)
                 totals[sub]+=mins
-            self.assertIn("챕터 통합 복습",msg)
+            if "원가관리회계" in r["subject_minutes"]:
+                self.assertIn("챕터 통합 복습",msg)
             self.assertIn("신규 학습 금지",msg)
             self.assertNotIn("하루 한 과목",msg)
             self.assertLessEqual(len(msg.encode("utf-16-le"))//2,4096)
-        self.assertEqual(tuple(totals.values()),(1185,795,605,595))
-        self.assertEqual(sum(totals.values()),53*60)
+        self.assertEqual(tuple(totals.values()),(970,660,505,610,195))
+        self.assertEqual(sum(totals.values()),49*60)
 
     def test_v16_mixed_subject_wrong_notes_and_batch(self):
         day=FIRST_REVIEW
@@ -440,9 +445,9 @@ class TaxStudyTests(unittest.TestCase):
         self.assertTrue(all("✅" in r for r in replies))
         self.assertEqual(study.stats(self.schedule,self.state,phase="집중복습")["actual"],240)
         self.assertEqual(len(self.state["wrong_notes"]),4)
-        self.assertIn("전체 과목",study.record_text("오답복습",self.schedule,self.state,day))
+        self.assertIn("오늘 과목",study.record_text("오답복습",self.schedule,self.state,day))
         self.assertIn("총 4문제",study.record_text("오답복습",self.schedule,self.state,day))
-        next_day=day+dt.timedelta(days=1)
+        next_day=day+dt.timedelta(days=2)
         message=study.make_message(self.schedule,self.state,next_day,EXAM)
         for entry in entries:
             self.assertIn(entry.replace(" | "," ")+" 7번",message)
@@ -480,6 +485,48 @@ class TaxStudyTests(unittest.TestCase):
                 self.assertNotIn("reply_markup",calls[-1][1])
             self.assertEqual(p.read_bytes(),original)
 
+    def test_v17_weekly_subjects_and_memory_weights(self):
+        for w in range(8):
+            start=START+dt.timedelta(days=7*w)
+            rows=[self.schedule[start+dt.timedelta(days=i)] for i in range(7)]
+            self.assertEqual(sum(r["hours"] for r in rows),21)
+            self.assertEqual(sum(r["hours"] for r in rows if r["subject"] in study.REVIEW_SUBJECTS[:3]),19)
+            self.assertEqual(rows[-1]["subject"],"재정학")
+            self.assertEqual(rows[-1]["hours"],2)
+        for w in range(5):
+            start=D("2027-03-01")+dt.timedelta(days=7*w)
+            rows=[self.schedule[start+dt.timedelta(days=i)] for i in range(7)]
+            self.assertEqual(sum(r["hours"] for r in rows),21)
+            self.assertEqual([i for i,r in enumerate(rows) if "상법" in study.row_subjects(r)],[4,6])
+            self.assertEqual([i for i,r in enumerate(rows) if "재정학" in study.row_subjects(r)],[4,6])
+            self.assertEqual(rows[4]["subject_minutes"],{"재정학":90,"상법":90})
+            self.assertEqual(rows[6]["subject_minutes"],{"재정학":60,"상법":60})
+        self.assertIn("상법",study.row_subjects(self.schedule[D("2027-04-09")]))
+
+    def test_v17_law_and_fiscal_mixed_input_and_sunday_scope(self):
+        day=D("2027-03-05")
+        msg=("기록 오늘 180분 1완료 2완료 3완료\n"
+             "오답 오늘 | 하영태 상법 | 주주총회 | 3,7 | 개념 이해 부족\n"
+             "오답 오늘 | 정병열 재정학연습 | CH 13 | 2")
+        replies=study.record_batch(msg,self.schedule,self.state,day)
+        self.assertEqual(len(replies),3)
+        self.assertTrue(all("✅" in r for r in replies))
+        self.assertEqual(study.stats(self.schedule,self.state)["actual"],180)
+        self.assertIn("⚠️",study.record_text("오답 오늘 | 김재호 기출BEST | CH 02 | 7",self.schedule,self.state,day))
+        self.assertIn("⚠️",study.record_text("보충 오늘 30분",self.schedule,self.state,day))
+        sun=D("2027-03-07")
+        self.assertIn("하영태 상법 주주총회 3번",study.make_message(self.schedule,self.state,sun,EXAM))
+        self.assertIn("상법 | 60분",study.make_message(self.schedule,self.state,sun,EXAM))
+        self.assertIn("재정학 | 60분",study.make_message(self.schedule,self.state,sun,EXAM))
+        self.assertNotIn("신규 학습 금지",study.make_message(self.schedule,self.state,sun,EXAM))
+        self.assertIn("✅",study.record_text("오답재풀이 오늘 | 하영태 상법 | 주주총회 | 3 | 정답",self.schedule,self.state,sun))
+        self.assertIn("총 2문제",study.record_text("오답현황 상법",self.schedule,self.state,sun))
+        self.assertEqual(study.allocation_for(self.schedule,self.state,sun),[])
+
+    def test_v17_alert_time(self):
+        for d in self.schedule:
+            self.assertIn("18:00 알림",study.make_message(self.schedule,self.state,d,EXAM))
+
     def test_v15_batch_mixed_commands(self):
         message = (
             "기록 오늘 180분 1완료 2완료 3완료\n"
@@ -493,7 +540,7 @@ class TaxStudyTests(unittest.TestCase):
         self.assertEqual(study.lecture_completed(self.state, START), {1, 2, 3, 4, 5})
         self.assertEqual(len(self.state["wrong_notes"]), 3)
         self.assertIn("6~8강", study.make_message(
-            self.schedule, self.state, D("2027-01-13"), EXAM))
+            self.schedule, self.state, D("2027-01-06"), EXAM))
 
     def test_v15_batch_blank_unknown_invalid_and_valid_lines(self):
         message = (
@@ -537,7 +584,7 @@ class TaxStudyTests(unittest.TestCase):
             p = root / "progress.json"
             study.save_state(p, {"offset": 0, "days": {}, "other": "keep"})
             calls = []
-            stamp = int(dt.datetime(2027, 1, 11, 21, tzinfo=study.KST).timestamp())
+            stamp = int(dt.datetime(2027, 1, 4, 21, tzinfo=study.KST).timestamp())
             text = (
                 "기록 오늘 180분 1완료 2완료 3완료\n"
                 "강의 오늘 | 1~5\n"
@@ -552,7 +599,7 @@ class TaxStudyTests(unittest.TestCase):
                 return {}
 
             # Collected next day: 오늘 must use Telegram's original KST message date.
-            study.run(args(collect=True), D("2027-01-12"), root, mock)
+            study.run(args(collect=True), D("2027-01-05"), root, mock)
             saved = study.load_state(p)
             self.assertEqual(saved["offset"], 1)
             self.assertEqual(saved["other"], "keep")
